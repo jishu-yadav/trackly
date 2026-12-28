@@ -32,6 +32,7 @@ jobs:
     with:
       container_port: "3000"
       mem_limit: "512m"
+      compose_file: "compose.yaml"
       subdomain: ""
       domain: "jishuyadav.com"
       action: ${{ inputs.action || '' }}
