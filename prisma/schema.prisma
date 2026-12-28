@@ -1,0 +1,269 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  currency     String   @default("INR")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions          Session[]
+  apiTokens         ApiToken[]
+  ledgerAccounts    LedgerAccount[]
+  financialAccounts FinancialAccount[]
+  categories        Category[]
+  transactions      Transaction[]
+  budgets           Budget[]
+  auditLogs         AuditLog[]
+  chatThreads       ChatThread[]
+  pendingProposals  PendingProposal[]
+  agentRunLogs      AgentRunLog[]
+}
+
+model Session {
+  id        String   @id
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model LedgerAccount {
+  id                 String    @id @default(cuid())
+  userId             String
+  kind               String // ASSET | LIABILITY | INCOME | EXPENSE | EQUITY
+  name               String
+  currency           String    @default("INR")
+  cachedBalancePaise BigInt    @default(0)
+  isSystem           Boolean   @default(false)
+  systemKey          String? // OPENING_BALANCES | ADJUSTMENTS
+  archivedAt         DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  financialAccount FinancialAccount?
+  category         Category?
+  ledgerEntries    LedgerEntry[]
+
+  @@unique([userId, systemKey])
+  @@index([userId, kind])
+}
+
+model FinancialAccount {
+  id               String   @id @default(cuid())
+  userId           String
+  ledgerAccountId  String   @unique
+  name             String
+  institution      String   @default("")
+  accountType      String // SAVINGS | SALARY | CURRENT | CASH | DIGITAL_WALLET | CREDIT_CARD | INVESTMENT
+  creditLimitPaise BigInt?
+  billingCycleDay  Int?
+  paymentDueDay    Int?
+  status           String   @default("ACTIVE") // ACTIVE | ARCHIVED
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user                  User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ledgerAccount         LedgerAccount @relation(fields: [ledgerAccountId], references: [id], onDelete: Cascade)
+  outgoingTransactions  Transaction[] @relation("SourceAccount")
+  incomingTransactions  Transaction[] @relation("DestinationAccount")
+
+  @@index([userId, status])
+}
+
+model Category {
+  id              String    @id @default(cuid())
+  userId          String
+  ledgerAccountId String    @unique
+  parentId        String?
+  name            String
+  type            String // EXPENSE | INCOME
+  icon            String    @default("tag")
+  color           String    @default("#6366f1")
+  isDefault       Boolean   @default(false)
+  sortOrder       Int       @default(0)
+  archivedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ledgerAccount LedgerAccount @relation(fields: [ledgerAccountId], references: [id], onDelete: Cascade)
+  parent        Category?     @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children      Category[]    @relation("CategoryHierarchy")
+  transactions  Transaction[]
+  budgets       Budget[]
+
+  @@index([userId, type, archivedAt])
+}
+
+model Transaction {
+  id                      String   @id @default(cuid())
+  userId                  String
+  type                    String // EXPENSE | INCOME | TRANSFER | CC_PURCHASE | CC_REPAYMENT | REFUND | OPENING_BALANCE | ADJUSTMENT | REVERSAL
+  status                  String   @default("POSTED") // POSTED | REVERSED
+  transactionDate         String // YYYY-MM-DD
+  amountPaise             BigInt
+  currency                String   @default("INR")
+  description             String
+  merchant                String   @default("")
+  categoryId              String?
+  sourceAccountId         String?
+  destinationAccountId    String?
+  paymentMethod           String   @default("UPI") // UPI | CREDIT_CARD | DEBIT_CARD | CASH | NET_BANKING | IMPS | NEFT | RTGS | WALLET | AUTO_DEBIT | OTHER
+  paymentReference        String   @default("")
+  notes                   String   @default("")
+  tags                    String   @default("[]") // JSON string array
+  fingerprintHash         String   @default("")
+  parentTransactionId     String?
+  supersedesTransactionId String?
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  user               User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category           Category?         @relation(fields: [categoryId], references: [id])
+  sourceAccount      FinancialAccount? @relation("SourceAccount", fields: [sourceAccountId], references: [id])
+  destinationAccount FinancialAccount? @relation("DestinationAccount", fields: [destinationAccountId], references: [id])
+  ledgerEntries      LedgerEntry[]
+
+  @@index([userId, transactionDate, status])
+  @@index([userId, categoryId, transactionDate])
+  @@index([userId, fingerprintHash])
+}
+
+model LedgerEntry {
+  id              String   @id @default(cuid())
+  transactionId   String
+  ledgerAccountId String
+  direction       String // DEBIT | CREDIT
+  amountPaise     BigInt
+  entryDate       String // YYYY-MM-DD
+  createdAt       DateTime @default(now())
+
+  transaction   Transaction   @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  ledgerAccount LedgerAccount @relation(fields: [ledgerAccountId], references: [id], onDelete: Cascade)
+
+  @@index([ledgerAccountId, entryDate])
+  @@index([transactionId])
+}
+
+model Budget {
+  id              String   @id @default(cuid())
+  userId          String
+  name            String
+  scope           String // OVERALL | CATEGORY
+  categoryId      String?
+  periodType      String   @default("MONTHLY") // MONTHLY | WEEKLY
+  limitPaise      BigInt
+  alertThresholds String   @default("[50,75,90,100]")
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category Category? @relation(fields: [categoryId], references: [id])
+
+  @@index([userId, isActive])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String
+  entityType String
+  entityId   String
+  action     String
+  metadata   String   @default("{}")
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model ApiToken {
+  id          String    @id @default(cuid())
+  userId      String
+  name        String
+  tokenHash   String    @unique
+  tokenPrefix String
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+}
+
+model ChatThread {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String   @default("Finance Assistant")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages  ChatMessage[]
+  proposals PendingProposal[]
+
+  @@index([userId, updatedAt])
+}
+
+model ChatMessage {
+  id            String   @id @default(cuid())
+  threadId      String
+  role          String // user | assistant
+  content       String
+  toolCallsJson String   @default("[]")
+  proposalId    String?
+  createdAt     DateTime @default(now())
+
+  thread ChatThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+  @@index([threadId, createdAt])
+}
+
+model PendingProposal {
+  id                     String    @id @default(cuid())
+  userId                 String
+  threadId               String?
+  status                 String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  payloadJson            String
+  duplicateWarning       String?
+  committedTransactionId String?
+  createdAt              DateTime  @default(now())
+  resolvedAt             DateTime?
+
+  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  thread ChatThread? @relation(fields: [threadId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status, createdAt])
+}
+
+model AgentRunLog {
+  id        String   @id @default(cuid())
+  userId    String
+  source    String // IN_APP_CHAT | MCP
+  provider  String // gemini | fallback | mcp
+  model     String
+  toolNames String   @default("[]")
+  latencyMs Int      @default(0)
+  status    String   @default("OK") // OK | ERROR
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
