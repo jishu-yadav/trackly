@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import type { SavedTransactionToastInfo } from "./QuickAddModal";
 
 interface ProposalData {
   id: string;
@@ -138,12 +139,18 @@ function renderMarkdownLite(text: string) {
 }
 
 export function AiAssistantView({
+  initialSubTab = "chat",
   onLedgerMutated,
 }: {
-  onLedgerMutated: () => void;
+  initialSubTab?: "chat" | "insights" | "mcp";
+  onLedgerMutated: (info?: SavedTransactionToastInfo) => void;
 }) {
   const { locale, dict, fmt, catName, pmLabel, txnTypeLabel } = useI18n();
-  const [subTab, setSubTab] = useState<"chat" | "insights" | "mcp">("chat");
+  const [subTab, setSubTab] = useState<"chat" | "insights" | "mcp">(initialSubTab);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [recentRuns, setRecentRuns] = useState<AgentRunItem[]>([]);
@@ -164,6 +171,7 @@ export function AiAssistantView({
   const [justCreatedToken, setJustCreatedToken] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  const messagesListRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   const loadChat = useCallback(async () => {
@@ -197,8 +205,8 @@ export function AiAssistantView({
   }, [loadChat, loadInsights, loadTokens]);
 
   useEffect(() => {
-    if (subTab === "chat") {
-      endRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (subTab === "chat" && messages.length > 0 && messagesListRef.current) {
+      messagesListRef.current.scrollTop = messagesListRef.current.scrollHeight;
     }
   }, [messages, subTab]);
 
@@ -318,6 +326,7 @@ export function AiAssistantView({
 
   async function resolveProposal(proposalId: string, action: "APPROVE" | "REJECT") {
     setResolvingId(proposalId);
+    const matchingProposal = messages.find((m) => m.proposal?.id === proposalId)?.proposal;
     try {
       const res = await fetch(`/api/v1/ai/proposals/${proposalId}`, {
         method: "POST",
@@ -326,7 +335,20 @@ export function AiAssistantView({
       });
       if (res.ok) {
         await Promise.all([loadChat(), loadInsights()]);
-        if (action === "APPROVE") onLedgerMutated();
+        if (action === "APPROVE") {
+          const p = matchingProposal?.payload;
+          onLedgerMutated(
+            p
+              ? {
+                  amountFormatted: p.amountFormatted,
+                  label: p.categoryName
+                    ? catName(p.categoryName)
+                    : p.description,
+                  transactionDate: p.transactionDate,
+                }
+              : undefined
+          );
+        }
       }
     } finally {
       setResolvingId(null);
@@ -389,20 +411,20 @@ export function AiAssistantView({
   return (
     <div className="space-y-4">
       {/* Header + Sub-tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
           {(
             [
-              { id: "chat", label: dict.ai.tabChat, icon: <Sparkles className="h-3.5 w-3.5" /> },
-              { id: "insights", label: dict.ai.tabInsights, icon: <Activity className="h-3.5 w-3.5" /> },
-              { id: "mcp", label: dict.ai.tabMcp, icon: <KeyRound className="h-3.5 w-3.5" /> },
+              { id: "chat", label: dict.ai.tabChat, icon: <Sparkles className="h-3.5 w-3.5" />, desktopOnly: false },
+              { id: "insights", label: dict.ai.tabInsights, icon: <Activity className="h-3.5 w-3.5" />, desktopOnly: false },
+              { id: "mcp", label: dict.ai.tabMcp, icon: <KeyRound className="h-3.5 w-3.5" />, desktopOnly: subTab !== "mcp" },
             ] as const
           ).map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              className={`${t.desktopOnly ? "hidden md:inline-flex" : "inline-flex"} items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                 subTab === t.id
                   ? "bg-white text-indigo-700 shadow-xs dark:bg-slate-900 dark:text-indigo-300"
                   : "text-slate-600 hover:text-slate-900 dark:text-slate-400"
@@ -416,6 +438,7 @@ export function AiAssistantView({
 
         <div className="flex items-center gap-2 text-xs">
           <span
+            title={geminiConfigured ? activeModel : dict.ai.localEngineBadge}
             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium ${
               geminiConfigured
                 ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
@@ -427,7 +450,7 @@ export function AiAssistantView({
                 geminiConfigured ? "bg-emerald-500" : "bg-indigo-500"
               }`}
             />
-            {geminiConfigured ? activeModel : dict.ai.localEngineBadge}
+            {geminiConfigured ? dict.ai.aiReadyBadge : dict.ai.localEngineBadge}
           </span>
           {subTab === "chat" && messages.length > 0 && (
             <button
@@ -452,10 +475,13 @@ export function AiAssistantView({
               handleSelectReceiptFile(file);
             }
           }}
-          className="rounded-2xl border border-slate-200 bg-white shadow-xs flex flex-col h-[calc(100dvh-16rem)] min-h-[440px] dark:border-slate-800 dark:bg-slate-900"
+          className="rounded-2xl border border-slate-200 bg-white shadow-xs flex flex-col h-[calc(100dvh-13.5rem)] md:h-[calc(100dvh-11.5rem)] min-h-[420px] dark:border-slate-800 dark:bg-slate-900"
         >
           {/* Messages Scroll Area */}
-          <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          <div
+            ref={messagesListRef}
+            className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4"
+          >
             {messages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-4 py-6">
                 <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
@@ -519,21 +545,6 @@ export function AiAssistantView({
                   >
                     {renderMarkdownLite(m.content)}
                   </div>
-
-                  {/* Tool-Call Execution Trace Pill */}
-                  {m.role === "assistant" && m.toolTraces?.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      <Wrench className="h-3 w-3" />
-                      {m.toolTraces.map((tr, idx) => (
-                        <span
-                          key={`${tr.name}-${idx}`}
-                          className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] dark:bg-slate-800"
-                        >
-                          {tr.name} ({tr.durationMs}ms)
-                        </span>
-                      ))}
-                    </div>
-                  )}
 
                   {/* Interactive Human-in-the-Loop Confirmation Card */}
                   {m.proposal && (

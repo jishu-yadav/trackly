@@ -9,6 +9,10 @@ export const metadata: Metadata = {
   description:
     "India-first double-entry personal finance, daily expense tracker, credit card monitor, and spending evaluator.",
   manifest: "/manifest.json",
+  icons: {
+    icon: "/icon-192.png",
+    apple: "/icon-192.png",
+  },
   appleWebApp: {
     capable: true,
     title: appName,

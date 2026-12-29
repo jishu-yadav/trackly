@@ -61,12 +61,16 @@ export interface TranslationDictionary {
     dashboard: string;
     dashboardShort: string;
     ai: string;
+    aiShort: string;
     transactions: string;
     transactionsShort: string;
     accounts: string;
     accountsShort: string;
     budgets: string;
     categories: string;
+    more: string;
+    back: string;
+    signOutConfirm: string;
     loadingLedger: string;
   };
   timePresets: {
@@ -118,6 +122,13 @@ export interface TranslationDictionary {
     recentTransactions: string;
     viewAll: string;
     noTransactionsYet: string;
+    todaySpent: string;
+    scanBill: string;
+    askAiQuick: string;
+    showBalances: string;
+    hideBalances: string;
+    showCharts: string;
+    hideCharts: string;
   };
   transactions: {
     searchPlaceholder: string;
@@ -192,6 +203,17 @@ export interface TranslationDictionary {
     receiptScannedBanner: string;
     receiptScanFailed: string;
     receiptTooLarge: string;
+    whatForLabel: string;
+    whatForPlaceholder: string;
+    paidViaLabel: string;
+    quickUpi: string;
+    quickCash: string;
+    quickCard: string;
+    moreOptions: string;
+    lessOptions: string;
+    showAllCategories: string;
+    showLessCategories: string;
+    saveExpense: string;
   };
   accounts: {
     title: string;
@@ -345,6 +367,27 @@ export interface TranslationDictionary {
     receiptAttachedHint: string;
     receiptErrorGeneric: string;
     receiptTooLarge: string;
+    aiReadyBadge: string;
+  };
+  toast: {
+    saved: string;
+    outsideRange: string;
+    viewAllTime: string;
+  };
+  more: {
+    title: string;
+    subtitle: string;
+    manageSection: string;
+    accountsSub: string;
+    budgetsSub: string;
+    categoriesSub: string;
+    preferencesSection: string;
+    appearance: string;
+    lightMode: string;
+    darkMode: string;
+    advancedSection: string;
+    mcpTitle: string;
+    mcpSub: string;
   };
   /** Built-in canonical category name -> localized display label */
   categoryNames: Record<string, string>;
