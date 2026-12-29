@@ -1,0 +1,31 @@
+services:
+  app:
+    image: ${IMAGE_REPO}:${IMAGE_TAG:-prod}
+    container_name: ${APP_NAME}${CONTAINER_SUFFIX:-}
+    restart: unless-stopped
+    mem_limit: ${MEM_LIMIT:-512m}
+    ports:
+      - ${APP_BIND}:${CONTAINER_PORT:-3000}
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - PORT=${CONTAINER_PORT:-3000}
+      - TZ=Asia/Kolkata
+      - DATABASE_URL=file:/app/data/trackly.db
+    volumes:
+      - trackly-data:/app/data
+    networks:
+      - app-net
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  trackly-data:
+
+networks:
+  app-net:
+    driver: bridge
