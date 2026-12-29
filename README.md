@@ -5,6 +5,10 @@ India-first personal finance & daily expense tracker built for fast mobile loggi
 - **Prod:** https://trackly.jishuyadav.com (`main` branch)
 - **Dev:** https://dev-trackly.jishuyadav.com (`dev` branch)
 
+<p align="center">
+  <img src="docs/demo.gif" alt="Trackly mobile demo — Home, 3-second Quick Add, Save Toast, Ask AI, and Hindi mode" width="320" />
+</p>
+
 ---
 
 ## Features
