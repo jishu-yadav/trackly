@@ -1,4 +1,4 @@
-# Trackly
+# Trackly : An Expense Tracker
 
 India-first personal finance & daily expense tracker built for fast mobile logging, AI receipt scanning, and accurate double-entry tracking.
 
