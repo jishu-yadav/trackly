@@ -1,15 +1,33 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { X, AlertTriangle, Plus, Camera, Loader2, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  X,
+  AlertTriangle,
+  Plus,
+  Camera,
+  Loader2,
+  Sparkles,
+  ChevronDown,
+  ChevronUp,
+  Smartphone,
+  Banknote,
+  CreditCard,
+} from "lucide-react";
 import type { AccountDTO, CategoryDTO, TransactionDTO } from "@/types/finance";
 import { PAYMENT_METHODS } from "@/lib/categories-preset";
 import { formatLocalDate } from "@/lib/dates";
-import { paiseToDecimalString } from "@/lib/money";
+import { formatINR, paiseToDecimalString, parseRupeesToPaise } from "@/lib/money";
 import { useI18n } from "@/lib/i18n";
 import { CategoryIcon } from "./CategoryIcon";
 
 type EntryMode = "EXPENSE" | "INCOME" | "TRANSFER" | "CC_REPAYMENT" | "REFUND";
+
+export interface SavedTransactionToastInfo {
+  amountFormatted: string;
+  label: string;
+  transactionDate: string;
+}
 
 export function QuickAddModal({
   open,
@@ -19,6 +37,7 @@ export function QuickAddModal({
   editing,
   initialMode = "EXPENSE",
   initialDestAccountId,
+  autoTriggerScan = false,
   onSaved,
   onCategoryCreated,
 }: {
@@ -29,7 +48,8 @@ export function QuickAddModal({
   editing?: TransactionDTO | null;
   initialMode?: EntryMode;
   initialDestAccountId?: string;
-  onSaved: () => void;
+  autoTriggerScan?: boolean;
+  onSaved: (info?: SavedTransactionToastInfo) => void;
   onCategoryCreated: () => void;
 }) {
   const { locale, dict, fmt, catName, pmLabel, accTypeLabel } = useI18n();
@@ -49,9 +69,15 @@ export function QuickAddModal({
   const [scanningReceipt, setScanningReceipt] = useState(false);
   const [receiptBanner, setReceiptBanner] = useState<string | null>(null);
 
+  // Progressive disclosure for normal mobile users
+  const [showMoreOptions, setShowMoreOptions] = useState(false);
+  const [showAllCategories, setShowAllCategories] = useState(false);
+
   // Inline quick category creation
   const [addingCat, setAddingCat] = useState(false);
   const [newCatName, setNewCatName] = useState("");
+
+  const receiptInputRef = useRef<HTMLInputElement>(null);
 
   const expenseCategories = useMemo(
     () => categories.filter((c) => c.type === "EXPENSE"),
@@ -63,6 +89,17 @@ export function QuickAddModal({
   );
   const assetAccounts = useMemo(
     () => accounts.filter((a) => a.accountType !== "CREDIT_CARD"),
+    [accounts]
+  );
+  const bankAccounts = useMemo(
+    () =>
+      accounts.filter(
+        (a) => a.accountType !== "CREDIT_CARD" && a.accountType !== "CASH"
+      ),
+    [accounts]
+  );
+  const cashAccounts = useMemo(
+    () => accounts.filter((a) => a.accountType === "CASH"),
     [accounts]
   );
   const creditCards = useMemo(
@@ -78,6 +115,7 @@ export function QuickAddModal({
     setNewCatName("");
     setReceiptBanner(null);
     setScanningReceipt(false);
+    setShowAllCategories(false);
 
     if (editing) {
       const m: EntryMode =
@@ -96,6 +134,7 @@ export function QuickAddModal({
       );
       setPaymentMethod(editing.paymentMethod || "UPI");
       setNotes(editing.notes || "");
+      setShowMoreOptions(true);
     } else {
       setMode(initialMode);
       setAmount("");
@@ -106,7 +145,9 @@ export function QuickAddModal({
       const defaultExpCat = expenseCategories[0]?.id ?? "";
       const defaultIncCat = incomeCategories[0]?.id ?? "";
       setCategoryId(initialMode === "INCOME" ? defaultIncCat : defaultExpCat);
-      setSourceAccountId(assetAccounts[0]?.id ?? accounts[0]?.id ?? "");
+      setSourceAccountId(
+        bankAccounts[0]?.id ?? assetAccounts[0]?.id ?? accounts[0]?.id ?? ""
+      );
       if (initialMode === "CC_REPAYMENT") {
         setDestinationAccountId(
           initialDestAccountId ?? creditCards[0]?.id ?? ""
@@ -118,6 +159,7 @@ export function QuickAddModal({
         );
         setPaymentMethod("UPI");
       }
+      setShowMoreOptions(initialMode !== "EXPENSE");
     }
   }, [
     open,
@@ -126,10 +168,21 @@ export function QuickAddModal({
     initialDestAccountId,
     accounts,
     assetAccounts,
+    bankAccounts,
     creditCards,
     expenseCategories,
     incomeCategories,
   ]);
+
+  // Auto-open camera/gallery when launched from "Scan Bill" CTA on Home
+  useEffect(() => {
+    if (open && autoTriggerScan && !editing) {
+      const t = setTimeout(() => {
+        receiptInputRef.current?.click();
+      }, 120);
+      return () => clearTimeout(t);
+    }
+  }, [open, autoTriggerScan, editing]);
 
   if (!open) return null;
 
@@ -153,6 +206,27 @@ export function QuickAddModal({
       setSourceAccountId(assetAccounts[0]?.id ?? "");
       setDestinationAccountId(assetAccounts[1]?.id ?? assetAccounts[0]?.id ?? "");
       setPaymentMethod("IMPS");
+    }
+  }
+
+  function handleQuickPayMethod(kind: "UPI" | "CASH" | "CARD") {
+    if (kind === "UPI") {
+      setPaymentMethod("UPI");
+      const target = bankAccounts[0] ?? assetAccounts[0] ?? accounts[0];
+      if (target) setSourceAccountId(target.id);
+    } else if (kind === "CASH") {
+      setPaymentMethod("CASH");
+      const target = cashAccounts[0] ?? assetAccounts[0] ?? accounts[0];
+      if (target) setSourceAccountId(target.id);
+    } else {
+      if (creditCards[0]) {
+        setPaymentMethod("CREDIT_CARD");
+        setSourceAccountId(creditCards[0].id);
+      } else {
+        setPaymentMethod("DEBIT_CARD");
+        const target = bankAccounts[0] ?? assetAccounts[0] ?? accounts[0];
+        if (target) setSourceAccountId(target.id);
+      }
     }
   }
 
@@ -203,7 +277,12 @@ export function QuickAddModal({
       if (p.transactionDate) setDate(p.transactionDate);
       if (p.merchant) setMerchant(p.merchant);
       if (p.description) setDescription(p.description);
-      if (p.categoryId) setCategoryId(p.categoryId);
+      else if (p.merchant) setDescription(p.merchant);
+      if (p.categoryId) {
+        setCategoryId(p.categoryId);
+        const idx = expenseCategories.findIndex((c) => c.id === p.categoryId);
+        if (idx >= 8) setShowAllCategories(true);
+      }
       if (p.sourceAccountId) setSourceAccountId(p.sourceAccountId);
       if (p.paymentMethod) setPaymentMethod(p.paymentMethod);
       if (p.notes) setNotes(p.notes);
@@ -241,6 +320,7 @@ export function QuickAddModal({
       return;
     }
     setCategoryId(data.category.id);
+    setShowAllCategories(true);
     setNewCatName("");
     setAddingCat(false);
     onCategoryCreated();
@@ -305,7 +385,22 @@ export function QuickAddModal({
         return;
       }
 
-      onSaved();
+      let amountFormatted = `₹${amount}`;
+      try {
+        amountFormatted = formatINR(parseRupeesToPaise(amount));
+      } catch {
+        // fall back to raw string
+      }
+
+      const label = selectedCat
+        ? catName(selectedCat.name)
+        : fallbackDesc;
+
+      onSaved({
+        amountFormatted,
+        label,
+        transactionDate: date,
+      });
       onClose();
     } catch {
       setError(dict.quickAdd.networkSaveError);
@@ -314,9 +409,18 @@ export function QuickAddModal({
     }
   }
 
-  const visibleCategories =
+  const allCategoriesForMode =
     mode === "INCOME" ? incomeCategories : expenseCategories;
 
+  const selectedCatIdx = allCategoriesForMode.findIndex(
+    (c) => c.id === categoryId
+  );
+  const expandCats = showAllCategories || selectedCatIdx >= 8;
+  const visibleCategories = expandCats
+    ? allCategoriesForMode
+    : allCategoriesForMode.slice(0, 8);
+
+  const todayStr = formatLocalDate();
   const yesterday = (() => {
     const d = new Date();
     d.setDate(d.getDate() - 1);
@@ -331,19 +435,23 @@ export function QuickAddModal({
     { id: "REFUND", label: dict.quickAdd.modeRefund },
   ];
 
+  const isQuickUpi = paymentMethod === "UPI";
+  const isQuickCash = paymentMethod === "CASH";
+  const isQuickCard =
+    paymentMethod === "CREDIT_CARD" || paymentMethod === "DEBIT_CARD";
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-0 sm:p-4">
-      <div className="w-full max-w-xl max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="w-full max-w-lg max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         {/* Header */}
-        <div className="shrink-0 flex items-center justify-between border-b border-slate-100 bg-white/95 px-5 py-3.5 rounded-t-3xl sm:rounded-t-2xl dark:border-slate-800 dark:bg-slate-900/95">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              {editing ? dict.quickAdd.editTitle : dict.quickAdd.addTitle}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {dict.quickAdd.subtitle}
-            </p>
-          </div>
+        <div className="shrink-0 flex items-center justify-between border-b border-slate-100 bg-white/95 px-5 py-3 rounded-t-3xl sm:rounded-t-2xl dark:border-slate-800 dark:bg-slate-900/95">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            {editing
+              ? dict.quickAdd.editTitle
+              : mode === "EXPENSE"
+                ? dict.nav.addExpense
+                : dict.quickAdd.addTitle}
+          </h2>
           <button
             type="button"
             onClick={onClose}
@@ -359,13 +467,13 @@ export function QuickAddModal({
             e.preventDefault();
             submit(false);
           }}
-          className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 sm:space-y-5"
+          className="flex-1 overflow-y-auto px-4 sm:px-5 pt-4 pb-2 space-y-4"
         >
-          {/* v2.0 AI Smart Receipt Scanner Shortcut (for new expenses) */}
+          {/* 1-Tap AI Receipt Scanner */}
           {!editing && (
             <div className="space-y-2">
-              <label className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/70 px-3.5 py-2.5 transition hover:bg-indigo-100/70 dark:border-indigo-500/40 dark:bg-indigo-950/40 dark:hover:bg-indigo-950/60">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
+              <label className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/70 px-3.5 py-2.5 transition hover:bg-indigo-100/70 active:scale-[0.99] dark:border-indigo-500/40 dark:bg-indigo-950/40 dark:hover:bg-indigo-950/60">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
                   {scanningReceipt ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
@@ -383,6 +491,7 @@ export function QuickAddModal({
                   </div>
                 </div>
                 <input
+                  ref={receiptInputRef}
                   type="file"
                   accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/*"
                   disabled={scanningReceipt}
@@ -400,102 +509,90 @@ export function QuickAddModal({
             </div>
           )}
 
-          {/* Mode Switcher */}
-          <div className="grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
-            {modeTabs.map((tab) => (
+          {/* Amount + Compact Date Row */}
+          <div className="space-y-2.5">
+            <div className="relative">
+              <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-2xl font-bold text-slate-400">
+                ₹
+              </span>
+              <input
+                type="text"
+                inputMode="decimal"
+                required
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="0"
+                className="w-full rounded-2xl border border-slate-200 bg-slate-50/70 pl-10 pr-4 py-3.5 text-2xl font-bold tabular-nums text-slate-900 outline-none focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5">
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => switchMode(tab.id)}
-                className={`rounded-lg py-2 px-1 text-[11px] sm:text-xs font-semibold transition truncate ${
-                  mode === tab.id
-                    ? tab.id === "EXPENSE"
-                      ? "bg-rose-600 text-white shadow-xs"
-                      : tab.id === "INCOME"
-                        ? "bg-emerald-600 text-white shadow-xs"
-                        : "bg-indigo-600 text-white shadow-xs"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                onClick={() => setDate(todayStr)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition touch-manipulation ${
+                  date === todayStr
+                    ? "bg-slate-900 text-white dark:bg-indigo-600"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
                 }`}
               >
-                {tab.label}
+                {dict.common.today}
               </button>
-            ))}
-          </div>
-
-          {/* Amount + Date Row */}
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-            <div className="sm:col-span-7">
-              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-                {dict.quickAdd.amountInr}
-              </label>
-              <div className="relative">
-                <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-lg font-bold text-slate-400">
-                  ₹
-                </span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  required
-                  autoFocus
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="0.00"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-9 pr-4 py-3 text-xl font-bold tabular-nums text-slate-900 outline-none focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                />
-              </div>
-            </div>
-            <div className="sm:col-span-5">
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {dict.quickAdd.date}
-                </label>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setDate(formatLocalDate())}
-                    className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
-                  >
-                    {dict.common.today}
-                  </button>
-                  <span className="text-slate-300">·</span>
-                  <button
-                    type="button"
-                    onClick={() => setDate(yesterday)}
-                    className="text-[11px] font-medium text-slate-500 hover:underline dark:text-slate-400"
-                  >
-                    {dict.common.yesterday}
-                  </button>
-                </div>
-              </div>
+              <button
+                type="button"
+                onClick={() => setDate(yesterday)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition touch-manipulation ${
+                  date === yesterday
+                    ? "bg-slate-900 text-white dark:bg-indigo-600"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                }`}
+              >
+                {dict.common.yesterday}
+              </button>
               <input
                 type="date"
                 required
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-3 text-base sm:text-sm font-medium text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className="ml-auto rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
               />
             </div>
           </div>
 
-          {/* Visual Category Grid */}
+          {/* Compact 4-Col Category Grid (top 8 by default, expandable) */}
           {(mode === "EXPENSE" || mode === "INCOME" || mode === "REFUND") && (
             <div>
               <div className="flex items-center justify-between mb-2">
-                <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                   {dict.quickAdd.category}
                 </label>
-                <button
-                  type="button"
-                  onClick={() => setAddingCat((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {dict.quickAdd.customCategory}
-                </button>
+                <div className="flex items-center gap-2.5">
+                  {allCategoriesForMode.length > 8 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllCategories((v) => !v)}
+                      className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
+                    >
+                      {expandCats
+                        ? dict.quickAdd.showLessCategories
+                        : fmt(dict.quickAdd.showAllCategories, {
+                            count: allCategoriesForMode.length,
+                          })}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setAddingCat((v) => !v)}
+                    className="inline-flex items-center gap-0.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {dict.common.add}
+                  </button>
+                </div>
               </div>
 
               {addingCat && (
-                <div className="mb-3 flex gap-2">
+                <div className="mb-2.5 flex gap-2">
                   <input
                     type="text"
                     value={newCatName}
@@ -513,7 +610,7 @@ export function QuickAddModal({
                 </div>
               )}
 
-              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-48 overflow-y-auto pr-1">
+              <div className="grid grid-cols-4 gap-1.5">
                 {visibleCategories.map((cat) => {
                   const selected = categoryId === cat.id;
                   return (
@@ -521,9 +618,9 @@ export function QuickAddModal({
                       key={cat.id}
                       type="button"
                       onClick={() => setCategoryId(cat.id)}
-                      className={`flex flex-col items-center justify-center gap-1.5 rounded-xl border p-2.5 text-center transition ${
+                      className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-center transition touch-manipulation ${
                         selected
-                          ? "border-indigo-600 bg-indigo-50/80 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-950/60"
+                          ? "border-indigo-600 bg-indigo-50/90 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-950/60"
                           : "border-slate-200 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/60"
                       }`}
                     >
@@ -536,7 +633,7 @@ export function QuickAddModal({
                       >
                         <CategoryIcon name={cat.icon} className="h-4 w-4" />
                       </span>
-                      <span className="text-[11px] font-medium leading-tight text-slate-800 dark:text-slate-200 line-clamp-2">
+                      <span className="text-[10px] sm:text-[11px] font-medium leading-tight text-slate-800 dark:text-slate-200 line-clamp-2 w-full">
                         {catName(cat.name)}
                       </span>
                     </button>
@@ -546,127 +643,225 @@ export function QuickAddModal({
             </div>
           )}
 
-          {/* Accounts */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {(mode === "EXPENSE" ||
-              mode === "TRANSFER" ||
-              mode === "CC_REPAYMENT") && (
-              <div>
-                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  {mode === "EXPENSE"
-                    ? dict.quickAdd.paidFromAccount
-                    : dict.quickAdd.fromAccount}
-                </label>
-                <select
-                  value={sourceAccountId}
-                  onChange={(e) => handleSourceChange(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+          {/* Simple 3-Pill Paid Via (UPI / Cash / Card) for quick expenses */}
+          {mode === "EXPENSE" && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                {dict.quickAdd.paidViaLabel}
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleQuickPayMethod("UPI")}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition touch-manipulation ${
+                    isQuickUpi
+                      ? "border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/60 dark:text-indigo-200"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
+                  }`}
                 >
-                  {(mode === "CC_REPAYMENT" ? assetAccounts : accounts).map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({accTypeLabel(a.accountType)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {(mode === "INCOME" ||
-              mode === "TRANSFER" ||
-              mode === "CC_REPAYMENT" ||
-              mode === "REFUND") && (
-              <div>
-                <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  {mode === "CC_REPAYMENT"
-                    ? dict.quickAdd.creditCardToPay
-                    : mode === "REFUND"
-                      ? dict.quickAdd.refundCreditedTo
-                      : dict.quickAdd.toAccount}
-                </label>
-                <select
-                  value={destinationAccountId}
-                  onChange={(e) => setDestinationAccountId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                  <Smartphone className="h-3.5 w-3.5" />
+                  {dict.quickAdd.quickUpi}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickPayMethod("CASH")}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition touch-manipulation ${
+                    isQuickCash
+                      ? "border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/60 dark:text-indigo-200"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
+                  }`}
                 >
-                  {(mode === "CC_REPAYMENT" ? creditCards : accounts).map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({accTypeLabel(a.accountType)})
-                    </option>
-                  ))}
-                </select>
+                  <Banknote className="h-3.5 w-3.5" />
+                  {dict.quickAdd.quickCash}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickPayMethod("CARD")}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition touch-manipulation ${
+                    isQuickCard
+                      ? "border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/60 dark:text-indigo-200"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
+                  }`}
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  {dict.quickAdd.quickCard}
+                </button>
               </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-                {dict.quickAdd.paymentMethod}
-              </label>
-              <select
-                value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
-              >
-                {PAYMENT_METHODS.map((pm) => (
-                  <option key={pm.value} value={pm.value}>
-                    {pmLabel(pm.value)}
-                  </option>
-                ))}
-              </select>
             </div>
-          </div>
+          )}
 
-          {/* Merchant & Description */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-                {dict.quickAdd.merchantLabel}
-              </label>
-              <input
-                type="text"
-                value={merchant}
-                onChange={(e) => setMerchant(e.target.value)}
-                placeholder={dict.quickAdd.merchantPlaceholder}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-                {dict.quickAdd.descriptionLabel}
-              </label>
-              <input
-                type="text"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder={dict.quickAdd.descriptionPlaceholder}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
-              />
-            </div>
-          </div>
-
+          {/* Single Simple Note / What For Input */}
           <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-              {dict.quickAdd.notesLabel}
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              {dict.quickAdd.whatForLabel}
             </label>
             <input
               type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder={dict.quickAdd.notesPlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={dict.quickAdd.whatForPlaceholder}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
             />
           </div>
 
-          {mode === "CC_REPAYMENT" && (
-            <div className="rounded-xl bg-indigo-50 px-3.5 py-2.5 text-xs text-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-200">
-              {dict.quickAdd.ccRepaymentHint}
-            </div>
-          )}
+          {/* Progressive Disclosure: Power-User / Accounting Options */}
+          <div className="pt-0.5">
+            <button
+              type="button"
+              onClick={() => setShowMoreOptions((v) => !v)}
+              className="flex w-full items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:bg-slate-800/60 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <span>
+                {showMoreOptions
+                  ? dict.quickAdd.lessOptions
+                  : dict.quickAdd.moreOptions}
+              </span>
+              {showMoreOptions ? (
+                <ChevronUp className="h-4 w-4 shrink-0" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0" />
+              )}
+            </button>
 
-          {mode === "TRANSFER" && (
-            <div className="rounded-xl bg-slate-100 px-3.5 py-2.5 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-              {dict.quickAdd.transferHint}
-            </div>
-          )}
+            {showMoreOptions && (
+              <div className="mt-3 space-y-3.5 rounded-2xl border border-slate-200 bg-slate-50/50 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
+                {/* 5-Mode Switcher */}
+                <div className="grid grid-cols-5 gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800">
+                  {modeTabs.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => switchMode(tab.id)}
+                      className={`rounded-lg py-1.5 px-1 text-[11px] font-semibold transition truncate ${
+                        mode === tab.id
+                          ? tab.id === "EXPENSE"
+                            ? "bg-rose-600 text-white shadow-xs"
+                            : tab.id === "INCOME"
+                              ? "bg-emerald-600 text-white shadow-xs"
+                              : "bg-indigo-600 text-white shadow-xs"
+                          : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Specific Accounts & Payment Method */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {(mode === "EXPENSE" ||
+                    mode === "TRANSFER" ||
+                    mode === "CC_REPAYMENT") && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                        {mode === "EXPENSE"
+                          ? dict.quickAdd.paidFromAccount
+                          : dict.quickAdd.fromAccount}
+                      </label>
+                      <select
+                        value={sourceAccountId}
+                        onChange={(e) => handleSourceChange(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                      >
+                        {(mode === "CC_REPAYMENT" ? assetAccounts : accounts).map(
+                          (a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name} ({accTypeLabel(a.accountType)})
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </div>
+                  )}
+
+                  {(mode === "INCOME" ||
+                    mode === "TRANSFER" ||
+                    mode === "CC_REPAYMENT" ||
+                    mode === "REFUND") && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                        {mode === "CC_REPAYMENT"
+                          ? dict.quickAdd.creditCardToPay
+                          : mode === "REFUND"
+                            ? dict.quickAdd.refundCreditedTo
+                            : dict.quickAdd.toAccount}
+                      </label>
+                      <select
+                        value={destinationAccountId}
+                        onChange={(e) => setDestinationAccountId(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                      >
+                        {(mode === "CC_REPAYMENT" ? creditCards : accounts).map(
+                          (a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name} ({accTypeLabel(a.accountType)})
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      {dict.quickAdd.paymentMethod}
+                    </label>
+                    <select
+                      value={paymentMethod}
+                      onChange={(e) => setPaymentMethod(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                    >
+                      {PAYMENT_METHODS.map((pm) => (
+                        <option key={pm.value} value={pm.value}>
+                          {pmLabel(pm.value)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Merchant & Notes */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      {dict.quickAdd.merchantLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={merchant}
+                      onChange={(e) => setMerchant(e.target.value)}
+                      placeholder={dict.quickAdd.merchantPlaceholder}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      {dict.quickAdd.notesLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      placeholder={dict.quickAdd.notesPlaceholder}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base sm:text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
+
+                {mode === "CC_REPAYMENT" && (
+                  <div className="rounded-xl bg-indigo-50 px-3 py-2 text-xs text-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-200">
+                    {dict.quickAdd.ccRepaymentHint}
+                  </div>
+                )}
+
+                {mode === "TRANSFER" && (
+                  <div className="rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                    {dict.quickAdd.transferHint}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {duplicateWarning && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 space-y-2 dark:border-amber-700 dark:bg-amber-950/40">
@@ -691,7 +886,7 @@ export function QuickAddModal({
             </div>
           )}
 
-          <div className="sticky bottom-0 -mx-4 sm:-mx-5 px-4 sm:px-5 pt-3 pb-safe bg-white border-t border-slate-100 flex items-center justify-end gap-2 dark:bg-slate-900 dark:border-slate-800">
+          <div className="sticky bottom-0 -mx-4 sm:-mx-5 px-4 sm:px-5 pt-3 pb-safe bg-white border-t border-slate-100 flex items-center gap-2 dark:bg-slate-900 dark:border-slate-800">
             <button
               type="button"
               onClick={onClose}
@@ -702,13 +897,15 @@ export function QuickAddModal({
             <button
               type="submit"
               disabled={saving}
-              className="flex-1 sm:flex-none rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
+              className="flex-1 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 active:scale-[0.99] transition disabled:opacity-50"
             >
               {saving
                 ? dict.common.saving
                 : editing
                   ? dict.quickAdd.updateEntry
-                  : dict.quickAdd.saveTransaction}
+                  : mode === "EXPENSE"
+                    ? dict.quickAdd.saveExpense
+                    : dict.quickAdd.saveTransaction}
             </button>
           </div>
         </form>
