@@ -18,6 +18,7 @@ import {
   ChevronLeft,
   CheckCircle2,
   X,
+  PieChart,
 } from "lucide-react";
 import type {
   AccountDTO,
@@ -36,6 +37,7 @@ import { AccountsView } from "./AccountsView";
 import { BudgetsView } from "./BudgetsView";
 import { CategoriesView } from "./CategoriesView";
 import { AiAssistantView } from "./AiAssistantView";
+import { SpendingInsightsView } from "./SpendingInsightsView";
 import { MoreView } from "./MoreView";
 import {
   QuickAddModal,
@@ -44,6 +46,7 @@ import {
 
 type NavTab =
   | "dashboard"
+  | "insights"
   | "ai"
   | "transactions"
   | "accounts"
@@ -273,6 +276,11 @@ export function FinanceApp({
       icon: <Home className="h-4 w-4" />,
     },
     {
+      id: "insights",
+      label: dict.nav.spendingInsights ?? "Spending Insights",
+      icon: <PieChart className="h-4 w-4" />,
+    },
+    {
       id: "ai",
       label: dict.nav.ai,
       icon: <Sparkles className="h-4 w-4" />,
@@ -310,6 +318,7 @@ export function FinanceApp({
 
   // Sub-pages accessed from mobile "More" tab show a Back arrow on mobile
   const isMoreSubPage =
+    activeTab === "insights" ||
     activeTab === "accounts" ||
     activeTab === "budgets" ||
     activeTab === "categories";
@@ -524,6 +533,10 @@ export function FinanceApp({
                   }}
                   onEditTransaction={(t) => openQuickAdd({ editing: t })}
                 />
+              )}
+
+              {activeTab === "insights" && (
+                <SpendingInsightsView onClassificationUpdated={loadAll} />
               )}
 
               {activeTab === "ai" && (

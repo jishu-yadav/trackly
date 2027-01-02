@@ -47,10 +47,27 @@ export function serializeTransaction(t: {
   paymentReference: string;
   notes: string;
   tags: string;
+  spendingNature?: string | null;
+  discretionaryCategory?: string | null;
+  discretionaryPaise?: bigint | null;
+  classificationSource?: string | null;
+  classificationReason?: string | null;
+  classificationConfidence?: string | null;
+  userOverridden?: boolean;
   createdAt: Date;
   category?: { id: string; name: string; icon: string; color: string; type: string } | null;
   sourceAccount?: { id: string; name: string; accountType: string } | null;
   destinationAccount?: { id: string; name: string; accountType: string } | null;
+  lineItems?: Array<{
+    id: string;
+    name: string;
+    quantity: number;
+    amountPaise: bigint | null;
+    spendingNature: string;
+    discretionaryCategory: string;
+    reason: string;
+    userOverridden: boolean;
+  }>;
 }) {
   let parsedTags: string[] = [];
   try {
@@ -74,6 +91,26 @@ export function serializeTransaction(t: {
     paymentReference: t.paymentReference,
     notes: t.notes,
     tags: parsedTags,
+    spendingNature: t.spendingNature ?? null,
+    discretionaryCategory: t.discretionaryCategory ?? null,
+    discretionaryPaise:
+      t.discretionaryPaise !== undefined && t.discretionaryPaise !== null
+        ? t.discretionaryPaise.toString()
+        : null,
+    classificationSource: t.classificationSource ?? null,
+    classificationReason: t.classificationReason ?? null,
+    classificationConfidence: t.classificationConfidence ?? null,
+    userOverridden: Boolean(t.userOverridden),
+    lineItems: (t.lineItems ?? []).map((li) => ({
+      id: li.id,
+      name: li.name,
+      quantity: li.quantity,
+      amountPaise: li.amountPaise !== null ? li.amountPaise.toString() : null,
+      spendingNature: li.spendingNature,
+      discretionaryCategory: li.discretionaryCategory,
+      reason: li.reason,
+      userOverridden: li.userOverridden,
+    })),
     createdAt: t.createdAt.toISOString(),
     category: t.category
       ? {

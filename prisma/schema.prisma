@@ -24,9 +24,10 @@ model User {
   transactions      Transaction[]
   budgets           Budget[]
   auditLogs         AuditLog[]
-  chatThreads       ChatThread[]
-  pendingProposals  PendingProposal[]
-  agentRunLogs      AgentRunLog[]
+  chatThreads         ChatThread[]
+  pendingProposals    PendingProposal[]
+  agentRunLogs        AgentRunLog[]
+  classificationRules ClassificationRule[]
 }
 
 model Session {
@@ -129,18 +130,61 @@ model Transaction {
   fingerprintHash         String   @default("")
   parentTransactionId     String?
   supersedesTransactionId String?
+  spendingNature          String? // ESSENTIAL | DISCRETIONARY | MIXED
+  discretionaryCategory   String? // JUNK_FAST_FOOD | SNACKS_SWEETS | SUGARY_DRINKS | DINING_CAFE | FOOD_DELIVERY | IMPULSE_SHOPPING | ENTERTAINMENT_LEISURE | OTHER_DISCRETIONARY | GROCERIES_ESSENTIALS | RENT_UTILITIES | MEDICAL | EDUCATION | DAILY_TRANSPORT | INSURANCE_BILLS | OTHER_ESSENTIAL
+  discretionaryPaise      BigInt?
+  classificationSource    String? // AI_RECEIPT | RULE | USER_OVERRIDE
+  classificationReason    String?
+  classificationConfidence String? // HIGH | MEDIUM | LOW
+  userOverridden          Boolean  @default(false)
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
 
-  user               User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  category           Category?         @relation(fields: [categoryId], references: [id])
-  sourceAccount      FinancialAccount? @relation("SourceAccount", fields: [sourceAccountId], references: [id])
-  destinationAccount FinancialAccount? @relation("DestinationAccount", fields: [destinationAccountId], references: [id])
+  user               User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category           Category?             @relation(fields: [categoryId], references: [id])
+  sourceAccount      FinancialAccount?     @relation("SourceAccount", fields: [sourceAccountId], references: [id])
+  destinationAccount FinancialAccount?     @relation("DestinationAccount", fields: [destinationAccountId], references: [id])
   ledgerEntries      LedgerEntry[]
+  lineItems          TransactionLineItem[]
 
   @@index([userId, transactionDate, status])
   @@index([userId, categoryId, transactionDate])
   @@index([userId, fingerprintHash])
+  @@index([userId, spendingNature, transactionDate])
+}
+
+model TransactionLineItem {
+  id                    String   @id @default(cuid())
+  transactionId         String
+  name                  String
+  quantity              Float    @default(1)
+  amountPaise           BigInt?
+  spendingNature        String   @default("ESSENTIAL") // ESSENTIAL | DISCRETIONARY
+  discretionaryCategory String   @default("OTHER_ESSENTIAL")
+  reason                String   @default("")
+  userOverridden        Boolean  @default(false)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@index([transactionId])
+}
+
+model ClassificationRule {
+  id                    String   @id @default(cuid())
+  userId                String
+  matchType             String // MERCHANT | ITEM_KEYWORD
+  matchValue            String // normalized lowercase
+  spendingNature        String // ESSENTIAL | DISCRETIONARY
+  discretionaryCategory String
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, matchType, matchValue])
+  @@index([userId, matchType])
 }
 
 model LedgerEntry {

@@ -35,6 +35,17 @@ export interface AccountDTO {
   paymentDueDay: number | null;
 }
 
+export interface TransactionLineItemDTO {
+  id: string;
+  name: string;
+  quantity: number;
+  amountPaise: string | null;
+  spendingNature: "ESSENTIAL" | "DISCRETIONARY";
+  discretionaryCategory: string;
+  reason: string;
+  userOverridden: boolean;
+}
+
 export interface TransactionDTO {
   id: string;
   type:
@@ -59,6 +70,14 @@ export interface TransactionDTO {
   paymentReference: string;
   notes: string;
   tags: string[];
+  spendingNature?: "ESSENTIAL" | "DISCRETIONARY" | "MIXED" | null;
+  discretionaryCategory?: string | null;
+  discretionaryPaise?: string | null;
+  classificationSource?: string | null;
+  classificationReason?: string | null;
+  classificationConfidence?: string | null;
+  userOverridden?: boolean;
+  lineItems?: TransactionLineItemDTO[];
   createdAt: string;
   category: {
     id: string;

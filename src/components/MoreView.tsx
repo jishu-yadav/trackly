@@ -11,6 +11,7 @@ import {
   KeyRound,
   Globe,
   User,
+  PieChart,
 } from "lucide-react";
 import type { UserDTO } from "@/types/finance";
 import { useI18n } from "@/lib/i18n";
@@ -27,13 +28,20 @@ export function MoreView({
   user: UserDTO;
   darkMode: boolean;
   onToggleDarkMode: () => void;
-  onNavigate: (tab: "accounts" | "budgets" | "categories") => void;
+  onNavigate: (tab: "insights" | "accounts" | "budgets" | "categories") => void;
   onOpenMcp: () => void;
   onLogout: () => void;
 }) {
   const { dict } = useI18n();
 
   const manageItems = [
+    {
+      id: "insights" as const,
+      title: dict.nav.spendingInsights ?? "Spending Insights",
+      subtitle: "Discretionary spending, junk food & savings tips",
+      icon: <PieChart className="h-5 w-5 text-rose-600 dark:text-rose-400" />,
+      bg: "bg-rose-50 dark:bg-rose-950/60",
+    },
     {
       id: "accounts" as const,
       title: dict.nav.accounts,

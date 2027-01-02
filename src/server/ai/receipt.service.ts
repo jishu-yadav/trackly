@@ -4,6 +4,15 @@ import { executeFinancialTool, ProposalPayload } from "./tools";
 import { formatLocalDate } from "@/lib/dates";
 import { formatINR, parseRupeesToPaise } from "@/lib/money";
 import { localizeCategoryName } from "@/lib/i18n/registry";
+import {
+  coerceSpendingCategoryCode,
+  isDiscretionaryCode,
+  localizeSpendingCategory,
+  type ItemSpendingNature,
+  type SpendingCategoryCode,
+  type SpendingNature,
+} from "@/lib/spending-categories";
+import { classifyTransactionDeterministic } from "./spending-classifier.service";
 
 export const MAX_RECEIPT_BYTES = 6 * 1024 * 1024; // 6 MB
 
@@ -19,6 +28,9 @@ export interface ReceiptLineItem {
   name: string;
   quantity?: number;
   amount?: number;
+  spendingNature?: ItemSpendingNature;
+  discretionaryCategory?: SpendingCategoryCode;
+  reason?: string;
 }
 
 export interface ReceiptExtraction {
@@ -45,6 +57,9 @@ export interface ReceiptExtraction {
   accountHint: string | null;
   description: string;
   lineItems: ReceiptLineItem[];
+  spendingNature?: SpendingNature;
+  discretionaryCategory?: SpendingCategoryCode;
+  classificationReason?: string;
   confidence: "HIGH" | "MEDIUM" | "LOW";
   warning: string | null;
 }
@@ -132,6 +147,9 @@ const RawLineItemSchema = z.object({
   name: z.string().trim().min(1).max(120),
   quantity: z.union([z.number(), z.string()]).optional().nullable(),
   amount: z.union([z.number(), z.string()]).optional().nullable(),
+  spendingNature: z.string().optional().nullable(),
+  discretionaryCategory: z.string().optional().nullable(),
+  reason: z.string().optional().nullable(),
 });
 
 const RawExtractionSchema = z.object({
@@ -147,6 +165,9 @@ const RawExtractionSchema = z.object({
   accountHint: z.string().optional().nullable(),
   description: z.string().optional().nullable(),
   lineItems: z.array(RawLineItemSchema).optional().nullable(),
+  spendingNature: z.string().optional().nullable(),
+  discretionaryCategory: z.string().optional().nullable(),
+  classificationReason: z.string().optional().nullable(),
   confidence: z.enum(["HIGH", "MEDIUM", "LOW"]).optional().nullable(),
   warning: z.string().optional().nullable(),
 });
@@ -183,7 +204,7 @@ export function parseReceiptExtractionJson(
   ) as ReceiptExtraction["paymentMethod"];
 
   const lineItems: ReceiptLineItem[] = (raw.lineItems ?? [])
-    .slice(0, 15)
+    .slice(0, 25)
     .map((item) => {
       const qty =
         typeof item.quantity === "number"
@@ -192,15 +213,51 @@ export function parseReceiptExtractionJson(
             ? Number(item.quantity)
             : undefined;
       const amt = coerceMoneyNumber(item.amount) ?? undefined;
+      const rawNature = (item.spendingNature ?? "").trim().toUpperCase();
+      const parsedNature: ItemSpendingNature | undefined =
+        rawNature === "DISCRETIONARY"
+          ? "DISCRETIONARY"
+          : rawNature === "ESSENTIAL"
+            ? "ESSENTIAL"
+            : undefined;
+      const parsedCat = item.discretionaryCategory
+        ? coerceSpendingCategoryCode(
+            item.discretionaryCategory,
+            parsedNature ?? "ESSENTIAL"
+          )
+        : undefined;
+      const resolvedNature: ItemSpendingNature | undefined = parsedCat
+        ? isDiscretionaryCode(parsedCat)
+          ? "DISCRETIONARY"
+          : "ESSENTIAL"
+        : parsedNature;
+
       return {
         name: item.name.slice(0, 100),
         ...(qty !== undefined && qty > 0 ? { quantity: qty } : {}),
         ...(amt !== undefined ? { amount: amt } : {}),
+        ...(resolvedNature ? { spendingNature: resolvedNature } : {}),
+        ...(parsedCat ? { discretionaryCategory: parsedCat } : {}),
+        ...(item.reason?.trim() ? { reason: item.reason.trim().slice(0, 140) } : {}),
       };
     });
 
   const merchant = (raw.merchant ?? "").trim().slice(0, 100);
   const description = (raw.description ?? "").trim().slice(0, 160) || merchant || "Receipt Expense";
+
+  const rawTopNature = (raw.spendingNature ?? "").trim().toUpperCase();
+  const spendingNature: SpendingNature | undefined =
+    rawTopNature === "DISCRETIONARY" ||
+    rawTopNature === "ESSENTIAL" ||
+    rawTopNature === "MIXED"
+      ? rawTopNature
+      : undefined;
+  const discretionaryCategory = raw.discretionaryCategory
+    ? coerceSpendingCategoryCode(
+        raw.discretionaryCategory,
+        spendingNature === "DISCRETIONARY" ? "DISCRETIONARY" : "ESSENTIAL"
+      )
+    : undefined;
 
   return {
     isReceipt: raw.isReceipt !== false,
@@ -215,6 +272,11 @@ export function parseReceiptExtractionJson(
     accountHint: raw.accountHint ? raw.accountHint.trim().slice(0, 60) : null,
     description,
     lineItems,
+    ...(spendingNature ? { spendingNature } : {}),
+    ...(discretionaryCategory ? { discretionaryCategory } : {}),
+    ...(raw.classificationReason?.trim()
+      ? { classificationReason: raw.classificationReason.trim().slice(0, 180) }
+      : {}),
     confidence: raw.confidence ?? (totalAmount && merchant ? "MEDIUM" : "LOW"),
     warning: raw.warning ? raw.warning.trim().slice(0, 200) : null,
   };
@@ -269,7 +331,13 @@ INSTRUCTIONS:
 4. Extract date as "YYYY-MM-DD". Convert Indian dates like "28/12/2026" or "28-Dec-26" carefully to "2026-12-28". If unreadable or missing, use "${today}".
 5. Set "paymentMethod" to one of: UPI, CREDIT_CARD, DEBIT_CARD, CASH, NET_BANKING, WALLET, OTHER (default UPI if unclear).
 6. If the image is NOT a receipt, bill, invoice, or payment confirmation, set "isReceipt": false and explain briefly in "warning".
-7. Return ONLY a strict JSON object with this exact shape:
+7. SPENDING NATURE CLASSIFICATION (classify based on ACTUAL ITEMS purchased, not just merchant name):
+   - For each line item, set "spendingNature" to "ESSENTIAL" or "DISCRETIONARY" and "discretionaryCategory" to ONE of:
+     Discretionary codes: JUNK_FAST_FOOD, SNACKS_SWEETS, SUGARY_DRINKS, DINING_CAFE, FOOD_DELIVERY, IMPULSE_SHOPPING, ENTERTAINMENT_LEISURE, OTHER_DISCRETIONARY
+     Essential codes: GROCERIES_ESSENTIALS, RENT_UTILITIES, MEDICAL, EDUCATION, DAILY_TRANSPORT, INSURANCE_BILLS, OTHER_ESSENTIAL
+   - IMPORTANT: A supermarket receipt containing groceries (milk, vegetables, rice, detergent) plus snacks (chips, cola, chocolates) MUST split each item into its own nature/category, and set top-level "spendingNature": "MIXED". Do NOT mark an entire grocery bill discretionary just because it has a few snack items.
+   - Include a brief non-judgmental "reason" for each item and "classificationReason" for the receipt.
+8. Return ONLY a strict JSON object with this exact shape:
 {
   "isReceipt": true,
   "merchant": "Merchant or store name",
@@ -282,7 +350,19 @@ INSTRUCTIONS:
   "paymentMethod": "UPI",
   "accountHint": "Optional matching account/bank name or null",
   "description": "Concise 3-8 word description of what was bought",
-  "lineItems": [{ "name": "Item name", "quantity": 1, "amount": 120.00 }],
+  "spendingNature": "ESSENTIAL | DISCRETIONARY | MIXED",
+  "discretionaryCategory": "Exact code from list above",
+  "classificationReason": "Short plain-English reason for this classification",
+  "lineItems": [
+    {
+      "name": "Item name",
+      "quantity": 1,
+      "amount": 120.00,
+      "spendingNature": "ESSENTIAL",
+      "discretionaryCategory": "GROCERIES_ESSENTIALS",
+      "reason": "Daily grocery staple"
+    }
+  ],
   "confidence": "HIGH",
   "warning": null
 }`;
@@ -410,6 +490,24 @@ export function formatReceiptAssistantReply(
   }
 
   const metaBits: string[] = [];
+  if (extraction.spendingNature) {
+    const natureLabel =
+      extraction.spendingNature === "MIXED"
+        ? useHi
+          ? "मिश्रित (ज़रूरी + वैकल्पिक)"
+          : "Mixed (Essential + Discretionary)"
+        : extraction.spendingNature === "DISCRETIONARY"
+          ? useHi
+            ? "वैकल्पिक ख़र्च"
+            : "Discretionary"
+          : useHi
+            ? "ज़रूरी ख़र्च"
+            : "Essential";
+    const catBucket = extraction.discretionaryCategory
+      ? ` · ${localizeSpendingCategory(extraction.discretionaryCategory, useHi ? "hi" : "en")}`
+      : "";
+    metaBits.push(`${useHi ? "ख़र्च प्रकार" : "Spending Type"}: **${natureLabel}**${catBucket}`);
+  }
   if (extraction.taxAmount !== null && extraction.taxAmount > 0) {
     metaBits.push(
       `${useHi ? "GST/टैक्स" : "Tax/GST"}: ${formatINR(parseRupeesToPaise(extraction.taxAmount))}`
@@ -456,6 +554,10 @@ export interface ReceiptScanResult {
     notes: string;
     taxAmount: number | null;
     lineItems: ReceiptLineItem[];
+    spendingNature: SpendingNature;
+    discretionaryCategory: SpendingCategoryCode;
+    discretionaryPaise: string;
+    classificationReason: string;
     confidence: "HIGH" | "MEDIUM" | "LOW";
     warning: string | null;
   };
@@ -491,7 +593,7 @@ export async function processReceiptScan(
     throw new Error(validation.error);
   }
 
-  const [categories, accounts] = await Promise.all([
+  const [categories, accounts, userRules] = await Promise.all([
     db.category.findMany({
       where: { userId, type: "EXPENSE", archivedAt: null },
       orderBy: { sortOrder: "asc" },
@@ -499,6 +601,9 @@ export async function processReceiptScan(
     db.financialAccount.findMany({
       where: { userId, status: "ACTIVE" },
       orderBy: { createdAt: "asc" },
+    }),
+    db.classificationRule.findMany({
+      where: { userId },
     }),
   ]);
 
@@ -567,6 +672,83 @@ export async function processReceiptScan(
     accounts[0] ??
     null;
 
+  const totalPaise =
+    extraction.totalAmount && extraction.totalAmount > 0
+      ? parseRupeesToPaise(extraction.totalAmount)
+      : 0n;
+
+  const computedClassification = classifyTransactionDeterministic({
+    amountPaise: totalPaise,
+    merchant: extraction.merchant,
+    description: extraction.description,
+    notes,
+    categoryName: matchedCat?.name ?? extraction.categoryName,
+    userRules,
+    sourceHint: "AI_RECEIPT",
+    lineItems:
+      extraction.lineItems.length > 0
+        ? extraction.lineItems.map((it) => ({
+            name: it.name,
+            quantity: it.quantity ?? 1,
+            amountPaise:
+              it.amount !== undefined && it.amount > 0
+                ? parseRupeesToPaise(it.amount)
+                : null,
+            spendingNature: it.spendingNature,
+            discretionaryCategory: it.discretionaryCategory,
+            reason: it.reason,
+          }))
+        : undefined,
+  });
+
+  // If no line items were returned, honor Gemini Vision's top-level classification if present and no user rule overrode it
+  const finalNature: SpendingNature =
+    computedClassification.classificationSource === "USER_OVERRIDE" ||
+    extraction.lineItems.length > 0
+      ? computedClassification.spendingNature
+      : extraction.spendingNature ?? computedClassification.spendingNature;
+
+  const finalDiscCategory: SpendingCategoryCode =
+    computedClassification.classificationSource === "USER_OVERRIDE" ||
+    extraction.lineItems.length > 0
+      ? computedClassification.discretionaryCategory
+      : extraction.discretionaryCategory ??
+        computedClassification.discretionaryCategory;
+
+  const finalDiscPaise: bigint =
+    extraction.lineItems.length > 0 ||
+    computedClassification.classificationSource === "USER_OVERRIDE"
+      ? computedClassification.discretionaryPaise
+      : finalNature === "DISCRETIONARY"
+        ? totalPaise
+        : 0n;
+
+  const finalReason =
+    computedClassification.classificationSource === "USER_OVERRIDE"
+      ? computedClassification.classificationReason
+      : extraction.classificationReason ||
+        computedClassification.classificationReason;
+
+  const classifiedLineItems: ReceiptLineItem[] = (
+    computedClassification.lineItems ?? []
+  ).map((it) => ({
+    name: it.name,
+    quantity: it.quantity,
+    amount: it.amountPaise !== null ? Number(it.amountPaise) / 100 : undefined,
+    spendingNature: it.spendingNature,
+    discretionaryCategory: it.discretionaryCategory,
+    reason: it.reason,
+  }));
+
+  extraction = {
+    ...extraction,
+    spendingNature: finalNature,
+    discretionaryCategory: finalDiscCategory,
+    classificationReason: finalReason,
+    lineItems:
+      classifiedLineItems.length > 0 ? classifiedLineItems : extraction.lineItems,
+  };
+
   // PREFILL MODE (for QuickAddModal): return structured fields without touching ChatThread
   if (mode === "prefill") {
     const latencyMs = Date.now() - startedAt;
@@ -597,6 +779,10 @@ export async function processReceiptScan(
         notes,
         taxAmount: extraction.taxAmount,
         lineItems: extraction.lineItems,
+        spendingNature: finalNature,
+        discretionaryCategory: finalDiscCategory,
+        discretionaryPaise: finalDiscPaise.toString(),
+        classificationReason: finalReason,
         confidence: extraction.confidence,
         warning: extraction.isReceipt
           ? extraction.warning
@@ -659,6 +845,13 @@ export async function processReceiptScan(
         sourceAccountName: matchedAcc?.name,
         paymentMethod: extraction.paymentMethod,
         notes,
+        spendingNature: finalNature,
+        discretionaryCategory: finalDiscCategory,
+        discretionaryPaise: finalDiscPaise.toString(),
+        classificationSource: "AI_RECEIPT",
+        classificationReason: finalReason,
+        classificationConfidence: extraction.confidence,
+        lineItems: extraction.lineItems,
       },
       { threadId: thread.id }
     )) as {

@@ -11,6 +11,15 @@ import {
 } from "./intelligence.service";
 import { formatLocalDate, resolveDateRange, TimeRangePreset } from "@/lib/dates";
 import { formatINR, parseRupeesToPaise, percentOf } from "@/lib/money";
+import {
+  computeSpendingInsights,
+  type InsightsPeriod,
+} from "@/server/modules/insights/spending-insights.service";
+import type {
+  ItemSpendingNature,
+  SpendingCategoryCode,
+  SpendingNature,
+} from "@/lib/spending-categories";
 
 export interface ToolDefinition {
   name: string;
@@ -39,6 +48,20 @@ export interface ProposalPayload {
   destinationAccountName: string | null;
   paymentMethod: string;
   notes: string;
+  spendingNature?: SpendingNature;
+  discretionaryCategory?: SpendingCategoryCode;
+  discretionaryPaise?: string;
+  classificationSource?: "AI_RECEIPT" | "RULE" | "USER_OVERRIDE";
+  classificationReason?: string;
+  classificationConfidence?: "HIGH" | "MEDIUM" | "LOW";
+  lineItems?: Array<{
+    name: string;
+    quantity?: number;
+    amount?: number;
+    spendingNature?: ItemSpendingNature;
+    discretionaryCategory?: SpendingCategoryCode;
+    reason?: string;
+  }>;
 }
 
 /**
@@ -111,6 +134,23 @@ export const FINANCIAL_TOOLS: ToolDefinition[] = [
     description:
       "Identify recurring expenses, subscriptions, rent, bills, and EMIs, including cadence, estimated next due date, and any price changes.",
     parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "get_discretionary_insights",
+    description:
+      "Analyze avoidable/discretionary vs essential spending (junk food, snacks, food delivery, restaurants, impulse shopping), compare with previous periods, and return personalized data-driven savings recommendations.",
+    parameters: {
+      type: "object",
+      properties: {
+        period: {
+          type: "string",
+          enum: ["weekly", "monthly", "yearly", "custom"],
+          description: "Time period to analyze. Defaults to monthly.",
+        },
+        startDate: { type: "string", description: "YYYY-MM-DD when period is custom" },
+        endDate: { type: "string", description: "YYYY-MM-DD when period is custom" },
+      },
+    },
   },
   {
     name: "generate_monthly_report",
@@ -283,6 +323,24 @@ const ProposeSchema = z.object({
   destinationAccountName: z.string().trim().optional(),
   paymentMethod: z.string().optional(),
   notes: z.string().trim().max(500).optional(),
+  spendingNature: z.enum(["ESSENTIAL", "DISCRETIONARY", "MIXED"]).optional(),
+  discretionaryCategory: z.string().optional(),
+  discretionaryPaise: z.string().optional(),
+  classificationSource: z.enum(["AI_RECEIPT", "RULE", "USER_OVERRIDE"]).optional(),
+  classificationReason: z.string().max(200).optional(),
+  classificationConfidence: z.enum(["HIGH", "MEDIUM", "LOW"]).optional(),
+  lineItems: z
+    .array(
+      z.object({
+        name: z.string(),
+        quantity: z.number().optional(),
+        amount: z.number().optional(),
+        spendingNature: z.enum(["ESSENTIAL", "DISCRETIONARY"]).optional(),
+        discretionaryCategory: z.string().optional(),
+        reason: z.string().optional(),
+      })
+    )
+    .optional(),
 });
 
 export async function executeFinancialTool(
@@ -425,6 +483,48 @@ export async function executeFinancialTool(
 
     case "find_recurring_transactions": {
       return findRecurringTransactions(db, userId);
+    }
+
+    case "get_discretionary_insights": {
+      const period = (["weekly", "monthly", "yearly", "custom"].includes(
+        String(rawArgs.period ?? "")
+      )
+        ? String(rawArgs.period)
+        : "monthly") as InsightsPeriod;
+      const result = await computeSpendingInsights(db, userId, {
+        period,
+        startDate: rawArgs.startDate ? String(rawArgs.startDate) : undefined,
+        endDate: rawArgs.endDate ? String(rawArgs.endDate) : undefined,
+      });
+      return {
+        period: result.period,
+        range: result.range,
+        totalExpense: formatINR(BigInt(result.summary.totalExpensePaise)),
+        discretionarySpend: formatINR(BigInt(result.summary.discretionaryPaise)),
+        essentialSpend: formatINR(BigInt(result.summary.essentialPaise)),
+        discretionaryPercent: result.summary.discretionaryPercent,
+        deltaVsPreviousPercent: result.summary.discretionaryDeltaPercent,
+        junkAndSnacks: formatINR(BigInt(result.summary.junkAndSnacksPaise)),
+        diningAndDelivery: formatINR(BigInt(result.summary.diningAndDeliveryPaise)),
+        impulseShopping: formatINR(BigInt(result.summary.impulseShoppingPaise)),
+        ytdDiscretionary: formatINR(BigInt(result.summary.ytdDiscretionaryPaise)),
+        trailing12MonthDiscretionary: formatINR(
+          BigInt(result.summary.trailing12MonthDiscretionaryPaise)
+        ),
+        topDiscretionaryCategories: result.discretionaryBreakdown.slice(0, 5).map((c) => ({
+          category: c.label,
+          amount: formatINR(BigInt(c.amountPaise)),
+          percentOfDiscretionary: c.percentOfDiscretionary,
+          entries: c.transactionCount,
+        })),
+        insights: result.insights.map((i) => i.text),
+        recommendations: result.recommendations.map((r) => ({
+          title: r.title,
+          detail: r.detail,
+          monthlySavings: formatINR(BigInt(r.estimatedMonthlySavingsPaise)),
+          annualSavings: formatINR(BigInt(r.estimatedAnnualSavingsPaise)),
+        })),
+      };
     }
 
     case "generate_monthly_report": {
@@ -583,6 +683,34 @@ export async function executeFinancialTool(
         destinationAccountName: destAcc?.name ?? null,
         paymentMethod,
         notes: parsed.notes ?? "",
+        ...(parsed.spendingNature ? { spendingNature: parsed.spendingNature } : {}),
+        ...(parsed.discretionaryCategory
+          ? { discretionaryCategory: parsed.discretionaryCategory as SpendingCategoryCode }
+          : {}),
+        ...(parsed.discretionaryPaise ? { discretionaryPaise: parsed.discretionaryPaise } : {}),
+        ...(parsed.classificationSource
+          ? { classificationSource: parsed.classificationSource }
+          : {}),
+        ...(parsed.classificationReason
+          ? { classificationReason: parsed.classificationReason }
+          : {}),
+        ...(parsed.classificationConfidence
+          ? { classificationConfidence: parsed.classificationConfidence }
+          : {}),
+        ...(parsed.lineItems && parsed.lineItems.length > 0
+          ? {
+              lineItems: parsed.lineItems.map((li) => ({
+                name: li.name,
+                quantity: li.quantity,
+                amount: li.amount,
+                spendingNature: li.spendingNature,
+                discretionaryCategory: li.discretionaryCategory as
+                  | SpendingCategoryCode
+                  | undefined,
+                reason: li.reason,
+              })),
+            }
+          : {}),
       };
 
       const duplicateWarning = duplicate
@@ -637,6 +765,26 @@ export async function executeFinancialTool(
         paymentMethod: payload.paymentMethod,
         notes: payload.notes,
         skipDuplicateCheck: Boolean(rawArgs.forceDuplicate),
+        spendingNature: payload.spendingNature,
+        discretionaryCategory: payload.discretionaryCategory,
+        discretionaryPaise:
+          payload.discretionaryPaise && /^\d+$/.test(payload.discretionaryPaise)
+            ? BigInt(payload.discretionaryPaise)
+            : undefined,
+        classificationSource: payload.classificationSource,
+        classificationReason: payload.classificationReason,
+        classificationConfidence: payload.classificationConfidence,
+        lineItems: payload.lineItems?.map((li) => ({
+          name: li.name,
+          quantity: li.quantity ?? 1,
+          amountPaise:
+            li.amount !== undefined && li.amount > 0
+              ? parseRupeesToPaise(li.amount)
+              : null,
+          spendingNature: li.spendingNature,
+          discretionaryCategory: li.discretionaryCategory,
+          reason: li.reason,
+        })),
       });
 
       await db.pendingProposal.update({
