@@ -1,5 +1,14 @@
 import crypto from "crypto";
 import { Prisma, PrismaClient } from "@prisma/client";
+import {
+  classifyTransactionDeterministic,
+  type ClassifiedLineItemInput,
+} from "@/server/ai/spending-classifier.service";
+import type {
+  ItemSpendingNature,
+  SpendingCategoryCode,
+  SpendingNature,
+} from "@/lib/spending-categories";
 
 export type LedgerKind = "ASSET" | "LIABILITY" | "INCOME" | "EXPENSE" | "EQUITY";
 export type LedgerDirection = "DEBIT" | "CREDIT";
@@ -39,6 +48,14 @@ export interface PostTransactionInput {
   parentTransactionId?: string | null;
   supersedesTransactionId?: string | null;
   skipDuplicateCheck?: boolean;
+  spendingNature?: SpendingNature | null;
+  discretionaryCategory?: SpendingCategoryCode | null;
+  discretionaryPaise?: bigint | null;
+  classificationSource?: "AI_RECEIPT" | "RULE" | "USER_OVERRIDE" | null;
+  classificationReason?: string | null;
+  classificationConfidence?: "HIGH" | "MEDIUM" | "LOW" | null;
+  userOverridden?: boolean;
+  lineItems?: ClassifiedLineItemInput[];
 }
 
 /**
@@ -167,6 +184,103 @@ export class LedgerEngine {
         description: input.description,
       });
 
+      const isClassifiable =
+        resolvedType === "EXPENSE" ||
+        resolvedType === "CC_PURCHASE" ||
+        resolvedType === "REFUND";
+
+      let classificationFields: {
+        spendingNature: string | null;
+        discretionaryCategory: string | null;
+        discretionaryPaise: bigint | null;
+        classificationSource: string | null;
+        classificationReason: string | null;
+        classificationConfidence: string | null;
+        userOverridden: boolean;
+      } = {
+        spendingNature: null,
+        discretionaryCategory: null,
+        discretionaryPaise: null,
+        classificationSource: null,
+        classificationReason: null,
+        classificationConfidence: null,
+        userOverridden: false,
+      };
+      let resolvedLineItems: Array<{
+        name: string;
+        quantity: number;
+        amountPaise: bigint | null;
+        spendingNature: ItemSpendingNature;
+        discretionaryCategory: SpendingCategoryCode;
+        reason: string;
+        userOverridden: boolean;
+      }> = [];
+
+      if (isClassifiable) {
+        if (input.spendingNature && input.discretionaryCategory) {
+          classificationFields = {
+            spendingNature: input.spendingNature,
+            discretionaryCategory: input.discretionaryCategory,
+            discretionaryPaise:
+              input.discretionaryPaise !== undefined && input.discretionaryPaise !== null
+                ? input.discretionaryPaise
+                : input.spendingNature === "DISCRETIONARY"
+                  ? input.amountPaise
+                  : 0n,
+            classificationSource: input.classificationSource ?? "RULE",
+            classificationReason: input.classificationReason ?? null,
+            classificationConfidence: input.classificationConfidence ?? "MEDIUM",
+            userOverridden: Boolean(input.userOverridden),
+          };
+          if (input.lineItems && input.lineItems.length > 0) {
+            const [catRow, userRules] = await Promise.all([
+              input.categoryId
+                ? tx.category.findUnique({ where: { id: input.categoryId }, select: { name: true } })
+                : null,
+              tx.classificationRule.findMany({ where: { userId: input.userId } }),
+            ]);
+            const auto = classifyTransactionDeterministic({
+              amountPaise: input.amountPaise,
+              merchant: input.merchant,
+              description: input.description,
+              notes: input.notes,
+              categoryName: catRow?.name,
+              userRules,
+              lineItems: input.lineItems,
+              sourceHint: input.classificationSource === "AI_RECEIPT" ? "AI_RECEIPT" : "RULE",
+            });
+            resolvedLineItems = auto.lineItems ?? [];
+          }
+        } else {
+          const [catRow, userRules] = await Promise.all([
+            input.categoryId
+              ? tx.category.findUnique({ where: { id: input.categoryId }, select: { name: true } })
+              : null,
+            tx.classificationRule.findMany({ where: { userId: input.userId } }),
+          ]);
+          const auto = classifyTransactionDeterministic({
+            amountPaise: input.amountPaise,
+            merchant: input.merchant,
+            description: input.description,
+            notes: input.notes,
+            categoryName: catRow?.name,
+            userRules,
+            lineItems: input.lineItems,
+            sourceHint: input.classificationSource === "AI_RECEIPT" ? "AI_RECEIPT" : "RULE",
+          });
+          classificationFields = {
+            spendingNature: auto.spendingNature,
+            discretionaryCategory: auto.discretionaryCategory,
+            discretionaryPaise: auto.discretionaryPaise,
+            classificationSource: auto.classificationSource,
+            classificationReason: auto.classificationReason,
+            classificationConfidence: auto.classificationConfidence,
+            userOverridden: false,
+          };
+          resolvedLineItems = auto.lineItems ?? [];
+        }
+      }
+
       const created = await tx.transaction.create({
         data: {
           userId: input.userId,
@@ -187,8 +301,24 @@ export class LedgerEngine {
           fingerprintHash,
           parentTransactionId: input.parentTransactionId ?? null,
           supersedesTransactionId: input.supersedesTransactionId ?? null,
+          ...classificationFields,
         },
       });
+
+      if (resolvedLineItems.length > 0) {
+        await tx.transactionLineItem.createMany({
+          data: resolvedLineItems.map((li) => ({
+            transactionId: created.id,
+            name: li.name,
+            quantity: li.quantity,
+            amountPaise: li.amountPaise,
+            spendingNature: li.spendingNature,
+            discretionaryCategory: li.discretionaryCategory,
+            reason: li.reason,
+            userOverridden: li.userOverridden,
+          })),
+        });
+      }
 
       await this.commitLines(tx, created.id, input.transactionDate, lines);
 
@@ -212,6 +342,7 @@ export class LedgerEngine {
           sourceAccount: { include: { ledgerAccount: true } },
           destinationAccount: { include: { ledgerAccount: true } },
           ledgerEntries: true,
+          lineItems: true,
         },
       });
     });
@@ -299,7 +430,7 @@ export class LedgerEngine {
     return this.db.$transaction(async (tx) => {
       const original = await tx.transaction.findFirst({
         where: { id: transactionId, userId, status: "POSTED" },
-        include: { ledgerEntries: true },
+        include: { ledgerEntries: true, lineItems: true },
       });
       if (!original) {
         throw new Error("Active transaction not found.");
@@ -355,6 +486,89 @@ export class LedgerEngine {
         description: nextInput.description,
       });
 
+      const isClassifiable =
+        resolvedType === "EXPENSE" ||
+        resolvedType === "CC_PURCHASE" ||
+        resolvedType === "REFUND";
+
+      let repClassFields: {
+        spendingNature: string | null;
+        discretionaryCategory: string | null;
+        discretionaryPaise: bigint | null;
+        classificationSource: string | null;
+        classificationReason: string | null;
+        classificationConfidence: string | null;
+        userOverridden: boolean;
+      } = {
+        spendingNature: null,
+        discretionaryCategory: null,
+        discretionaryPaise: null,
+        classificationSource: null,
+        classificationReason: null,
+        classificationConfidence: null,
+        userOverridden: false,
+      };
+
+      if (isClassifiable) {
+        if (original.userOverridden && original.spendingNature && original.discretionaryCategory) {
+          // Preserve user override on edit, adjusting discretionaryPaise proportionally if amount changed
+          const origDisc = original.discretionaryPaise ?? 0n;
+          const scaledDisc =
+            original.spendingNature === "DISCRETIONARY"
+              ? nextInput.amountPaise
+              : original.spendingNature === "ESSENTIAL"
+                ? 0n
+                : original.amountPaise > 0n
+                  ? (nextInput.amountPaise * origDisc) / original.amountPaise
+                  : 0n;
+          repClassFields = {
+            spendingNature: original.spendingNature,
+            discretionaryCategory: original.discretionaryCategory,
+            discretionaryPaise: scaledDisc > nextInput.amountPaise ? nextInput.amountPaise : scaledDisc,
+            classificationSource: original.classificationSource,
+            classificationReason: original.classificationReason,
+            classificationConfidence: original.classificationConfidence,
+            userOverridden: true,
+          };
+        } else {
+          const [catRow, userRules] = await Promise.all([
+            nextInput.categoryId
+              ? tx.category.findUnique({ where: { id: nextInput.categoryId }, select: { name: true } })
+              : null,
+            tx.classificationRule.findMany({ where: { userId } }),
+          ]);
+          const auto = classifyTransactionDeterministic({
+            amountPaise: nextInput.amountPaise,
+            merchant: nextInput.merchant,
+            description: nextInput.description,
+            notes: nextInput.notes,
+            categoryName: catRow?.name,
+            userRules,
+            lineItems:
+              original.lineItems.length > 0
+                ? original.lineItems.map((li) => ({
+                    name: li.name,
+                    quantity: li.quantity,
+                    amountPaise: li.amountPaise,
+                    spendingNature: li.spendingNature as ItemSpendingNature,
+                    discretionaryCategory: li.discretionaryCategory as SpendingCategoryCode,
+                    reason: li.reason,
+                    userOverridden: li.userOverridden,
+                  }))
+                : undefined,
+          });
+          repClassFields = {
+            spendingNature: auto.spendingNature,
+            discretionaryCategory: auto.discretionaryCategory,
+            discretionaryPaise: auto.discretionaryPaise,
+            classificationSource: auto.classificationSource,
+            classificationReason: auto.classificationReason,
+            classificationConfidence: auto.classificationConfidence,
+            userOverridden: false,
+          };
+        }
+      }
+
       const replacement = await tx.transaction.create({
         data: {
           userId,
@@ -374,8 +588,25 @@ export class LedgerEngine {
           tags: JSON.stringify(nextInput.tags ?? []),
           fingerprintHash,
           supersedesTransactionId: original.id,
+          ...repClassFields,
         },
       });
+
+      if (isClassifiable && original.lineItems.length > 0) {
+        await tx.transactionLineItem.createMany({
+          data: original.lineItems.map((li) => ({
+            transactionId: replacement.id,
+            name: li.name,
+            quantity: li.quantity,
+            amountPaise: li.amountPaise,
+            spendingNature: li.spendingNature,
+            discretionaryCategory: li.discretionaryCategory,
+            reason: li.reason,
+            userOverridden: li.userOverridden,
+          })),
+        });
+      }
+
       await this.commitLines(tx, replacement.id, nextInput.transactionDate, lines);
 
       await tx.auditLog.create({
@@ -395,6 +626,7 @@ export class LedgerEngine {
           sourceAccount: { include: { ledgerAccount: true } },
           destinationAccount: { include: { ledgerAccount: true } },
           ledgerEntries: true,
+          lineItems: true,
         },
       });
     });

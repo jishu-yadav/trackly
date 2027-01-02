@@ -45,6 +45,7 @@ export const en: TranslationDictionary = {
     addExpense: "Add Expense",
     dashboard: "Home",
     dashboardShort: "Home",
+    spendingInsights: "Spending Insights",
     ai: "Ask AI",
     aiShort: "Ask AI",
     transactions: "Transactions",

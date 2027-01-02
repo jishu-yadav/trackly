@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Plus,
   Camera,
+  Upload,
   Loader2,
   Sparkles,
   ChevronDown,
@@ -18,8 +19,16 @@ import type { AccountDTO, CategoryDTO, TransactionDTO } from "@/types/finance";
 import { PAYMENT_METHODS } from "@/lib/categories-preset";
 import { formatLocalDate } from "@/lib/dates";
 import { formatINR, paiseToDecimalString, parseRupeesToPaise } from "@/lib/money";
+import {
+  getSpendingCategoryMeta,
+  localizeSpendingCategory,
+  type ItemSpendingNature,
+  type SpendingCategoryCode,
+  type SpendingNature,
+} from "@/lib/spending-categories";
 import { useI18n } from "@/lib/i18n";
 import { CategoryIcon } from "./CategoryIcon";
+import { CameraCaptureModal } from "./CameraCaptureModal";
 
 type EntryMode = "EXPENSE" | "INCOME" | "TRANSFER" | "CC_REPAYMENT" | "REFUND";
 
@@ -68,6 +77,24 @@ export function QuickAddModal({
   const [saving, setSaving] = useState(false);
   const [scanningReceipt, setScanningReceipt] = useState(false);
   const [receiptBanner, setReceiptBanner] = useState<string | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [scannedLineItems, setScannedLineItems] = useState<
+    Array<{
+      name: string;
+      quantity?: number;
+      amount?: number;
+      spendingNature: ItemSpendingNature;
+      discretionaryCategory: SpendingCategoryCode;
+      reason?: string;
+    }>
+  >([]);
+  const [scannedClassification, setScannedClassification] = useState<{
+    spendingNature: SpendingNature;
+    discretionaryCategory: SpendingCategoryCode;
+    discretionaryPaise: string;
+    classificationReason: string;
+    confidence: "HIGH" | "MEDIUM" | "LOW";
+  } | null>(null);
 
   // Progressive disclosure for normal mobile users
   const [showMoreOptions, setShowMoreOptions] = useState(false);
@@ -115,6 +142,9 @@ export function QuickAddModal({
     setNewCatName("");
     setReceiptBanner(null);
     setScanningReceipt(false);
+    setCameraOpen(false);
+    setScannedLineItems([]);
+    setScannedClassification(null);
     setShowAllCategories(false);
 
     if (editing) {
@@ -174,13 +204,10 @@ export function QuickAddModal({
     incomeCategories,
   ]);
 
-  // Auto-open camera/gallery when launched from "Scan Bill" CTA on Home
+  // Auto-open camera/gallery is replaced by prominent Take Photo + Upload Bill choices at top of modal
   useEffect(() => {
     if (open && autoTriggerScan && !editing) {
-      const t = setTimeout(() => {
-        receiptInputRef.current?.click();
-      }, 120);
-      return () => clearTimeout(t);
+      // No-op: user chooses Take Photo (Camera) or Upload Bill right at the top
     }
   }, [open, autoTriggerScan, editing]);
 
@@ -241,10 +268,7 @@ export function QuickAddModal({
     }
   }
 
-  async function handleReceiptPrefill(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  async function processReceiptFile(file: File) {
     setError(null);
     setReceiptBanner(null);
     if (file.size > 6 * 1024 * 1024) {
@@ -287,6 +311,40 @@ export function QuickAddModal({
       if (p.paymentMethod) setPaymentMethod(p.paymentMethod);
       if (p.notes) setNotes(p.notes);
 
+      if (Array.isArray(p.lineItems) && p.lineItems.length > 0) {
+        setScannedLineItems(
+          p.lineItems.map(
+            (li: {
+              name: string;
+              quantity?: number;
+              amount?: number;
+              spendingNature?: ItemSpendingNature;
+              discretionaryCategory?: SpendingCategoryCode;
+              reason?: string;
+            }) => ({
+              name: li.name,
+              quantity: li.quantity ?? 1,
+              amount: li.amount,
+              spendingNature: li.spendingNature ?? "ESSENTIAL",
+              discretionaryCategory: li.discretionaryCategory ?? "OTHER_ESSENTIAL",
+              reason: li.reason,
+            })
+          )
+        );
+      } else {
+        setScannedLineItems([]);
+      }
+
+      if (p.spendingNature && p.discretionaryCategory) {
+        setScannedClassification({
+          spendingNature: p.spendingNature,
+          discretionaryCategory: p.discretionaryCategory,
+          discretionaryPaise: p.discretionaryPaise ?? "0",
+          classificationReason: p.classificationReason ?? "",
+          confidence: p.confidence ?? "MEDIUM",
+        });
+      }
+
       if (p.warning) {
         setError(p.warning);
       } else {
@@ -299,6 +357,32 @@ export function QuickAddModal({
     } finally {
       setScanningReceipt(false);
     }
+  }
+
+  async function handleReceiptPrefill(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await processReceiptFile(file);
+  }
+
+  function toggleScannedItemNature(idx: number) {
+    setScannedLineItems((prev) =>
+      prev.map((item, i) => {
+        if (i !== idx) return item;
+        const nextNature: ItemSpendingNature =
+          item.spendingNature === "DISCRETIONARY" ? "ESSENTIAL" : "DISCRETIONARY";
+        return {
+          ...item,
+          spendingNature: nextNature,
+          discretionaryCategory:
+            nextNature === "DISCRETIONARY"
+              ? "OTHER_DISCRETIONARY"
+              : "GROCERIES_ESSENTIALS",
+          reason: "Adjusted by you",
+        };
+      })
+    );
   }
 
   async function handleQuickCreateCategory() {
@@ -354,6 +438,17 @@ export function QuickAddModal({
       if (mode === "EXPENSE") {
         payload.categoryId = categoryId;
         payload.sourceAccountId = sourceAccountId;
+        if (scannedLineItems.length > 0) {
+          payload.lineItems = scannedLineItems;
+          payload.classificationSource = "AI_RECEIPT";
+        } else if (scannedClassification) {
+          payload.spendingNature = scannedClassification.spendingNature;
+          payload.discretionaryCategory = scannedClassification.discretionaryCategory;
+          payload.discretionaryPaise = scannedClassification.discretionaryPaise;
+          payload.classificationSource = "AI_RECEIPT";
+          payload.classificationReason = scannedClassification.classificationReason;
+          payload.classificationConfidence = scannedClassification.confidence;
+        }
       } else if (mode === "INCOME") {
         payload.categoryId = categoryId;
         payload.destinationAccountId = destinationAccountId;
@@ -469,41 +564,111 @@ export function QuickAddModal({
           }}
           className="flex-1 overflow-y-auto px-4 sm:px-5 pt-4 pb-2 space-y-4"
         >
-          {/* 1-Tap AI Receipt Scanner */}
+          {/* 1-Tap AI Receipt Scanner: Camera Capture + File Upload */}
           {!editing && (
             <div className="space-y-2">
-              <label className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/70 px-3.5 py-2.5 transition hover:bg-indigo-100/70 active:scale-[0.99] dark:border-indigo-500/40 dark:bg-indigo-950/40 dark:hover:bg-indigo-950/60">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
-                  {scanningReceipt ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Camera className="h-4 w-4" />
-                  )}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold text-indigo-950 dark:text-indigo-100">
-                    {scanningReceipt
-                      ? dict.quickAdd.scanningReceipt
-                      : dict.quickAdd.scanReceiptCta}
-                  </div>
-                  <div className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80 truncate">
-                    {dict.quickAdd.scanReceiptSub}
-                  </div>
-                </div>
-                <input
-                  ref={receiptInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/*"
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
                   disabled={scanningReceipt}
-                  onChange={handleReceiptPrefill}
-                  className="hidden"
-                />
-              </label>
+                  onClick={() => setCameraOpen(true)}
+                  className="flex items-center gap-2.5 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/70 px-3 py-2.5 text-left transition hover:bg-indigo-100/70 active:scale-[0.99] disabled:opacity-60 dark:border-indigo-500/40 dark:bg-indigo-950/40 dark:hover:bg-indigo-950/60"
+                >
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
+                    {scanningReceipt ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Camera className="h-4 w-4" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold text-indigo-950 dark:text-indigo-100 truncate">
+                      {scanningReceipt ? dict.quickAdd.scanningReceipt : "Take Photo"}
+                    </div>
+                    <div className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80 truncate">
+                      Capture with camera
+                    </div>
+                  </div>
+                </button>
+
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/80 px-3 py-2.5 transition hover:bg-slate-100 active:scale-[0.99] dark:border-slate-700 dark:bg-slate-800/40 dark:hover:bg-slate-800">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-700 text-white dark:bg-slate-600">
+                    {scanningReceipt ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Upload className="h-4 w-4" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                      Upload Bill
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      Photo / UPI screenshot
+                    </div>
+                  </div>
+                  <input
+                    ref={receiptInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/*"
+                    disabled={scanningReceipt}
+                    onChange={handleReceiptPrefill}
+                    className="hidden"
+                  />
+                </label>
+              </div>
 
               {receiptBanner && (
                 <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
                   <Sparkles className="h-3.5 w-3.5 shrink-0" />
                   <span>{receiptBanner}</span>
+                </div>
+              )}
+
+              {/* AI Spending Split Preview for Scanned Receipt */}
+              {scannedLineItems.length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2 dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    <span>Detected Receipt Items (tap badge to adjust)</span>
+                    <span className="text-slate-400">
+                      {scannedLineItems.filter((i) => i.spendingNature === "DISCRETIONARY").length} discretionary
+                    </span>
+                  </div>
+                  <div className="max-h-32 overflow-y-auto space-y-1.5 pr-1">
+                    {scannedLineItems.map((it, idx) => {
+                      const isDisc = it.spendingNature === "DISCRETIONARY";
+                      const meta = getSpendingCategoryMeta(it.discretionaryCategory);
+                      return (
+                        <div
+                          key={`${it.name}-${idx}`}
+                          className="flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 flex-1 truncate text-slate-700 dark:text-slate-200">
+                            {it.quantity && it.quantity !== 1 ? `${it.quantity}× ` : ""}
+                            {it.name}
+                            {it.amount !== undefined && (
+                              <span className="ml-1 text-slate-400 tabular-nums">
+                                ₹{it.amount}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleScannedItemNature(idx)}
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                              isDisc
+                                ? "bg-amber-100 text-amber-800 hover:bg-amber-200 dark:bg-amber-950/70 dark:text-amber-300"
+                                : "bg-emerald-100 text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300"
+                            }`}
+                            title={it.reason || meta.label}
+                          >
+                            {isDisc ? "Discretionary" : "Essential"} ·{" "}
+                            {localizeSpendingCategory(it.discretionaryCategory, locale)}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -910,6 +1075,14 @@ export function QuickAddModal({
           </div>
         </form>
       </div>
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCaptured={(file) => {
+          void processReceiptFile(file);
+        }}
+      />
     </div>
   );
 }

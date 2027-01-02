@@ -28,6 +28,7 @@ import {
   Camera,
   Sparkles,
   BarChart3,
+  PieChart as PieChartIcon,
 } from "lucide-react";
 import type { AnalyticsDTO, TransactionDTO } from "@/types/finance";
 import { formatINR, paiseToNumber } from "@/lib/money";
@@ -228,6 +229,30 @@ export function DashboardView({
           </button>
         </div>
       </div>
+
+      {/* Compact Entry Card to Dedicated Spending Insights Dashboard */}
+      <button
+        type="button"
+        onClick={() => onNavigate("insights")}
+        className="w-full flex items-center justify-between gap-3 rounded-2xl border border-amber-200/80 bg-gradient-to-r from-amber-50/80 via-white to-indigo-50/60 px-4 py-3.5 text-left shadow-xs transition hover:border-amber-300 active:scale-[0.99] dark:border-amber-900/50 dark:from-amber-950/30 dark:via-slate-900 dark:to-indigo-950/30"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-950/80 dark:text-amber-300">
+            <PieChartIcon className="h-4 w-4" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+              Where Is My Money Going?
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              See discretionary spending, junk food &amp; delivery trends, and savings tips
+            </div>
+          </div>
+        </div>
+        <span className="inline-flex items-center gap-1 shrink-0 rounded-xl bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-indigo-600 shadow-2xs dark:bg-slate-800 dark:text-indigo-300">
+          Insights <ChevronRight className="h-3.5 w-3.5" />
+        </span>
+      </button>
 
       {/* Balances Row: Always visible on desktop or when user tracks income/cards; collapsible on mobile for expense-only users */}
       <div className="space-y-2">

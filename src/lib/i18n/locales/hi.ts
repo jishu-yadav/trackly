@@ -48,6 +48,7 @@ export const hi: TranslationDictionary = {
     addExpense: "खर्च जोड़ें",
     dashboard: "होम",
     dashboardShort: "होम",
+    spendingInsights: "ख़र्च विश्लेषण",
     ai: "AI सहायक",
     aiShort: "AI",
     transactions: "लेन-देन",

@@ -60,6 +60,7 @@ export interface TranslationDictionary {
     addExpense: string;
     dashboard: string;
     dashboardShort: string;
+    spendingInsights: string;
     ai: string;
     aiShort: string;
     transactions: string;

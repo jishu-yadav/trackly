@@ -5,6 +5,20 @@ import { requireUser } from "@/server/modules/auth/auth.service";
 import { LedgerEngine, TransactionType } from "@/server/ledger/engine";
 import { parseRupeesToPaise } from "@/lib/money";
 import { handleApiError, jsonOk, serializeTransaction } from "@/server/http";
+import type {
+  ItemSpendingNature,
+  SpendingCategoryCode,
+  SpendingNature,
+} from "@/lib/spending-categories";
+
+const LineItemInputSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  quantity: z.number().positive().optional(),
+  amount: z.union([z.number(), z.string()]).nullable().optional(),
+  spendingNature: z.enum(["ESSENTIAL", "DISCRETIONARY"]).optional(),
+  discretionaryCategory: z.string().optional(),
+  reason: z.string().max(160).optional(),
+});
 
 const CreateTransactionSchema = z.object({
   type: z.enum([
@@ -27,6 +41,14 @@ const CreateTransactionSchema = z.object({
   notes: z.string().trim().max(500).optional(),
   tags: z.array(z.string().trim().max(30)).max(10).optional(),
   forceDuplicate: z.boolean().optional(),
+  spendingNature: z.enum(["ESSENTIAL", "DISCRETIONARY", "MIXED"]).optional(),
+  discretionaryCategory: z.string().optional(),
+  discretionaryPaise: z.string().optional(),
+  classificationSource: z.enum(["AI_RECEIPT", "RULE", "USER_OVERRIDE"]).optional(),
+  classificationReason: z.string().max(200).optional(),
+  classificationConfidence: z.enum(["HIGH", "MEDIUM", "LOW"]).optional(),
+  userOverridden: z.boolean().optional(),
+  lineItems: z.array(LineItemInputSchema).max(30).optional(),
 });
 
 export async function GET(req: NextRequest) {
@@ -84,6 +106,7 @@ export async function GET(req: NextRequest) {
         category: true,
         sourceAccount: true,
         destinationAccount: true,
+        lineItems: true,
       },
       orderBy: [{ transactionDate: "desc" }, { createdAt: "desc" }],
       take: limit,
@@ -116,6 +139,27 @@ export async function POST(req: NextRequest) {
       paymentReference: body.paymentReference,
       notes: body.notes,
       tags: body.tags,
+      spendingNature: body.spendingNature as SpendingNature | undefined,
+      discretionaryCategory: body.discretionaryCategory as SpendingCategoryCode | undefined,
+      discretionaryPaise:
+        body.discretionaryPaise && /^\d+$/.test(body.discretionaryPaise)
+          ? BigInt(body.discretionaryPaise)
+          : undefined,
+      classificationSource: body.classificationSource,
+      classificationReason: body.classificationReason,
+      classificationConfidence: body.classificationConfidence,
+      userOverridden: body.userOverridden,
+      lineItems: body.lineItems?.map((li) => ({
+        name: li.name,
+        quantity: li.quantity ?? 1,
+        amountPaise:
+          li.amount !== null && li.amount !== undefined && String(li.amount).trim() !== ""
+            ? parseRupeesToPaise(li.amount)
+            : null,
+        spendingNature: li.spendingNature as ItemSpendingNature | undefined,
+        discretionaryCategory: li.discretionaryCategory as SpendingCategoryCode | undefined,
+        reason: li.reason,
+      })),
     };
 
     if (!body.forceDuplicate) {

@@ -18,11 +18,13 @@ import {
   Repeat,
   ShieldCheck,
   Camera,
+  Upload,
   Loader2,
   X,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { SavedTransactionToastInfo } from "./QuickAddModal";
+import { CameraCaptureModal } from "./CameraCaptureModal";
 
 interface ProposalData {
   id: string;
@@ -162,6 +164,7 @@ export function AiAssistantView({
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
   const [scanningReceipt, setScanningReceipt] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const receiptInputRef = useRef<HTMLInputElement>(null);
 
@@ -709,24 +712,35 @@ export function AiAssistantView({
             className="hidden"
           />
 
-          {/* Chat Input + Receipt Camera Trigger */}
+          {/* Chat Input + Receipt Camera & Upload Triggers */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
               sendMessage();
             }}
-            className="border-t border-slate-100 p-3 flex items-center gap-2 dark:border-slate-800"
+            className="border-t border-slate-100 p-3 flex items-center gap-1.5 sm:gap-2 dark:border-slate-800"
           >
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => setCameraOpen(true)}
+              title="Take Receipt Photo"
+              aria-label="Take Receipt Photo"
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 sm:px-3 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300"
+            >
+              <Camera className="h-4 w-4" />
+              <span className="hidden sm:inline">Camera</span>
+            </button>
             <button
               type="button"
               disabled={sending}
               onClick={() => receiptInputRef.current?.click()}
               title={dict.ai.scanReceiptBtn}
               aria-label={dict.ai.scanReceiptBtn}
-              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300"
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 sm:px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
-              <Camera className="h-4 w-4" />
-              <span className="hidden sm:inline">{dict.ai.scanReceiptBtn}</span>
+              <Upload className="h-4 w-4" />
+              <span className="hidden sm:inline">Upload</span>
             </button>
             <input
               type="text"
@@ -1066,6 +1080,12 @@ export function AiAssistantView({
           </div>
         </div>
       )}
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCaptured={(file) => handleSelectReceiptFile(file)}
+      />
     </div>
   );
 }
